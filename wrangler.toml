@@ -1,14 +1,11 @@
 name = "researchdesk"
-main = "src/worker.js"
 compatibility_date = "2026-12-01"
 pages_build_output_dir = "public"
 
-# Create D1 first, then paste database_id here:
-#   npx wrangler d1 create researchdesk
 [[d1_databases]]
 binding = "DB"
 database_name = "researchdesk"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "92f6c0c2-7c9c-4d50-8ee6-ad196103eb9e"
 
 [vars]
 # Set as a secret instead for production:
