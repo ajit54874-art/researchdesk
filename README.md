@@ -16,7 +16,22 @@ quote source.
   opens the SEC filing in a new window.
 - Valuation selector, best fit recommended by industry, Apply selection
   locks exactly the ticks, weights must total 100%, 1 to 10 year horizon.
-- Evidence based assumptions from company history, deterministic model code.
+- Company-specific assumptions, deterministic model code. Growth, margin,
+  capex, WACC and multiples are derived from each company's own revenue
+  acceleration, margin and capex trends, FCF conversion, leverage, ROE/ROIC,
+  size and SIC, with a factor table under every assumption and in the
+  report. Same-industry companies do not share assumptions unless their
+  evidence is truly the same. Beta is a labelled proxy from sector,
+  leverage, volatility, size and quality where no market beta is connected;
+  multiples start from the stock's own current multiple with a quality
+  haircut, not a sector generic.
+  Assumptions adjust to the selected timeframe: 1 year uses recent growth,
+  margin and current multiples, 5 to 10 years fade growth toward terminal
+  growth, mean-revert margin, move capex toward depreciation, normalise
+  multiples, keep WACC stable, widen the bear/bull band and lower
+  confidence. Moving the horizon slider updates agent assumptions live;
+  analyst-set values are preserved exactly. Each assumption shows its
+  horizon basis in its evidence text.
   Assumption sliders and number inputs stay in sync and update a live target
   preview immediately. The preview does not bypass the pre-report QC gate.
 - One click Microsoft sample report for testers: loads live Microsoft data,
@@ -65,7 +80,8 @@ npx wrangler pages dev public --d1 DB=researchdesk
 
 ## Limits, honest
 - US companies only. India needs licensed data or PDF upload extraction.
-- Peer multiples are analyst starting points, replace with sourced peers.
+- Peer multiples are not connected. Multiples use the company's own current
+  multiple with a disclosed quality haircut; replace with sourced peers.
   Consensus is not shown, no licensed feed connected.
 - Email notification for new users needs an email service. In-app pending
   badge is the notification.
