@@ -92,9 +92,18 @@ async function company(cik,ticker){
  const sharesS=get(['WeightedAverageNumberOfDilutedSharesOutstanding'],'shares');
  const epsS=get(['EarningsPerShareDiluted'],'USD/shares');
  const minority=get(['MinorityInterest']);
+ const cfo=get(['NetCashProvidedByUsedInOperatingActivities']);
+ const assets=get(['Assets']);const currentAssets=get(['AssetsCurrent']);
+ const currentLiabilities=get(['LiabilitiesCurrent']);
+ const grossProfit=get(['GrossProfit']);
+ const rd=get(['ResearchAndDevelopmentExpense']);
+ const interest=get(['InterestExpense','InterestExpenseDebt']);
+ const taxExpense=get(['IncomeTaxExpenseBenefit']);
+ const pretaxIncome=get(['IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest','IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments']);
+ const dividends=get(['PaymentsOfDividendsCommonStock','PaymentsOfDividends']);
  const align=s=>rev.rows.map(r=>{const m=s.rows.find(x=>x.end===r.end);return m?m.val/1e6:null;});
  const last=s=>s.rows.at(-1)?s.rows.at(-1).val/1e6:null;
- const sources={};for(const [k,s] of Object.entries({revenue:rev,ebit,netIncome:ni,da,capex,cash,debt,equity,shares:sharesS,eps:epsS,minorities:minority})){
+ const sources={};for(const [k,s] of Object.entries({revenue:rev,ebit,netIncome:ni,da,capex,cash,debt,equity,shares:sharesS,eps:epsS,minorities:minority,cfo,assets,currentAssets,currentLiabilities,grossProfit,rd,interest,taxExpense,pretaxIncome,dividends})){
   sources[k]=s.rows.map(r=>({tag:s.tag,form:r.form,filed:r.filed,end:r.end,accession:r.accn,
    url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${(r.accn||'').replaceAll('-','')}/${r.accn}-index.html`}));}
  let price=null,priceSource='n/a';
@@ -108,6 +117,10 @@ async function company(cik,ticker){
  return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',currency:'USD',
   years:rev.rows.map(r=>r.end.slice(0,4)),revenue:align(rev),ebit:align(ebit),netIncome:align(ni),da:align(da),capex:align(capex),
   cash:last(cash),debt:last(debt),netDebt:(last(debt)||0)-(last(cash)||0),equity:last(equity),
+  cfo:align(cfo),assets:align(assets),currentAssets:align(currentAssets),currentLiabilities:align(currentLiabilities),
+  grossProfit:align(grossProfit),rd:align(rd),interest:align(interest),taxExpense:align(taxExpense),
+  pretaxIncome:align(pretaxIncome),dividends:align(dividends),
+  cashHistory:align(cash),debtHistory:align(debt),equityHistory:align(equity),
   shares:sharesS.rows.at(-1)?sharesS.rows.at(-1).val/1e6:null,
   eps:epsS.rows.map(r=>r.val),minorities:last(minority),price,priceSource,sources,filings,
   roe:last(equity)&&ni.rows.at(-1)?(ni.rows.at(-1).val/1e6)/last(equity):null};
