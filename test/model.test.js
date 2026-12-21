@@ -88,3 +88,99 @@ test('QC blocks wrong audience sections and rating not on 12m',()=>{
  assert.equal(badSell.ok,false);
  assert.ok(badSell.failures.some(x=>/12-month/.test(x.check)));
 });
+
+import{sliderRange,formatAssumption,liveTargetPreview}from'../public/model.js';
+test('assumption sliders include current value and format clearly',()=>{
+ const growth=sliderRange('growth',0.115);
+ assert.ok(growth.min<=0.115&&growth.max>=0.115);
+ assert.equal(formatAssumption('growth',0.115),'11.5%');
+ const pe=sliderRange('peMultiple',92);
+ assert.ok(pe.max>=92);
+ assert.equal(formatAssumption('peMultiple',33.24),'33.2x');
+});
+test('live target preview moves with assumptions and checks weights',()=>{
+ const assump=deriveAssumptions(MSFT);const a={};for(const k in assump)a[k]=assump[k].value;
+ const sel=[{id:'dcf-fcff',on:true,weight:34},{id:'ev-ebitda',on:true,weight:33},{id:'pe',on:true,weight:33}];
+ const base=liveTargetPreview(MSFT,a,sel,5);
+ const stronger=liveTargetPreview(MSFT,{...a,growth:a.growth+0.03,ebitMargin:a.ebitMargin+0.02},sel,5);
+ assert.equal(base.ok,true,base.message);
+ assert.ok(stronger.target>base.target);
+ const badWeights=liveTargetPreview(MSFT,a,[{id:'dcf-fcff',on:true,weight:50}],5);
+ assert.equal(badWeights.ok,false);
+ assert.match(badWeights.message,/Weights total 50%/);
+});
+
+import{prepareReport,reconcileAssumptions}from'../public/model.js';
+function valuesOf(assump){const a={};for(const k in assump)a[k]=assump[k].value;return a;}
+test('daPct missing filing values are not a 0 percent historical range',()=>{
+ const missingDa={...AMZN,da:[null,null,0,null,null],capex:[null,63000,null,null,110000]};
+ const assump=deriveAssumptions(missingDa);
+ assert.equal(assump.daPct.range,null);
+ assert.ok(assump.daPct.value>0);
+ assert.match(assump.daPct.evidence,/not reported|not presented as a historical/);
+ assert.ok(assump.capexPct.range[0]>0);
+ assert.ok(assump.capexPct.value>=assump.capexPct.range[0]&&assump.capexPct.value<=assump.capexPct.range[1]);
+ const tinyDa={...AMZN,da:[100,120,110,130,140]};
+ const tiny=deriveAssumptions(tinyDa);
+ assert.ok(tiny.daPct.value>=tiny.daPct.range[0]&&tiny.daPct.value<=tiny.daPct.range[1],
+  'selected daPct must stay inside its reported range');
+ const prepared=prepareReport({company:missingDa,assumptions:assump,values:valuesOf(assump),
+  selected:[{id:'dcf-fcff',weight:34,on:true},{id:'ev-ebitda',weight:33,on:true},{id:'pe',weight:33,on:true}],
+  horizon:5,audience:'sell'});
+ assert.equal(prepared.qc.ok,true,JSON.stringify(prepared.qc.failures));
+ assert.ok(!prepared.qc.warnings.some(x=>/daPct.*0\.0% to 0\.0%/.test(x.check)));
+});
+test('agent assumptions auto-reconcile sanity failure, no QC block',()=>{
+ // DCF-only Amazon-like case with missing depreciation: starting model value
+ // is far below price, as in the reported screenshot pattern.
+ const company={...AMZN,da:[null,null,null,null,null],netDebt:50000};
+ const assump=deriveAssumptions(company);const a=valuesOf(assump);
+ const sel=[{id:'dcf-fcff',weight:100,on:true}];
+ const starting=valueCompany(company,a,sel,5);
+ assert.equal(starting.sanity,true,'fixture must start outside sanity band: '+starting.pv);
+ const prepared=prepareReport({company,assumptions:assump,values:a,selected:sel,horizon:5,audience:'sell'});
+ assert.equal(prepared.qc.ok,true,JSON.stringify(prepared.qc.failures));
+ assert.equal(prepared.valuation.sanity,false);
+ assert.ok(prepared.reconciliation.adjustments.length>0);
+ assert.ok(Math.abs(prepared.valuation.pv/company.price-1)<=0.4);
+ for(const adj of prepared.reconciliation.adjustments){
+  assert.ok(adj.range,'adjustment must document its range: '+adj.key);
+  assert.ok(adj.to>=adj.range[0]-1e-9&&adj.to<=adj.range[1]+1e-9,
+   `${adj.key} reconciled outside range: ${adj.to} not in ${adj.range}`);
+ }
+});
+test('manual assumption change is not auto-reconciled and QC can block',()=>{
+ const company={...AMZN,da:[null,null,null,null,null],netDebt:50000};
+ const assump=deriveAssumptions(company);const a={...valuesOf(assump),growth:0.01};
+ const sel=[{id:'dcf-fcff',weight:100,on:true}];
+ const prepared=prepareReport({company,assumptions:assump,values:a,selected:sel,horizon:5,
+  audience:'sell',manualKeys:['growth']});
+ assert.deepEqual(prepared.reconciliation.adjustments,[]);
+ assert.equal(prepared.values.growth,0.01,'manual value must be used exactly as entered');
+ assert.equal(prepared.qc.ok,false);
+ assert.ok(prepared.qc.failures.some(x=>/sanity/i.test(x.check)));
+});
+test('auto assumptions for AMZN MSFT AAPL prepare without QC failure',()=>{
+ for(const company of [AMZN,MSFT,AAPL]){
+  const assump=deriveAssumptions(company);
+  const sel=[{id:'dcf-fcff',weight:34,on:true},{id:'ev-ebitda',weight:33,on:true},{id:'pe',weight:33,on:true}];
+  for(const audience of ['sell','buy']){
+   const prepared=prepareReport({company,assumptions:assump,values:valuesOf(assump),
+    selected:sel,horizon:5,audience});
+   assert.equal(prepared.qc.ok,true,company.ticker+' '+audience+': '+JSON.stringify(prepared.qc.failures));
+   assert.ok(!prepared.qc.warnings.some(x=>/outside its historical range/.test(x.check)),
+    company.ticker+' auto assumption should not warn outside range: '+JSON.stringify(prepared.qc.warnings));
+  }
+ }
+});
+test('unreconcilable auto model is disclosed draft, not QC failure',()=>{
+ const assump=deriveAssumptions(AMZN);
+ const prepared=prepareReport({company:AMZN,assumptions:assump,values:valuesOf(assump),
+  selected:[{id:'nav',weight:100,on:true}],horizon:5,audience:'sell'});
+ assert.equal(prepared.qc.ok,true,JSON.stringify(prepared.qc.failures));
+ assert.equal(prepared.rating,'Rating withheld, sanity check');
+ assert.ok(prepared.qc.warnings.some(x=>/more than 40%/.test(x.check)));
+ const rec=reconcileAssumptions({company:AMZN,assumptions:assump,values:valuesOf(assump),
+  selected:[{id:'nav',weight:100}],horizon:5,manualKeys:['growth']});
+ assert.equal(rec.applied,false);
+});
