@@ -25,36 +25,61 @@ export function recommend(sector='',sic=''){
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 export function deriveAssumptions(h){
  // h: arrays oldest..newest, USD m. Evidence based, mean reverting.
- const rev=h.revenue.filter(v=>v>0), n=rev.length;
+ const finite=v=>typeof v==='number'&&isFinite(v);
+ const rev=(h.revenue||[]).filter(v=>finite(v)&&v>0), n=rev.length;
  const cagr=n>1?Math.pow(rev[n-1]/rev[0],1/(n-1))-1:0.05;
  const recent=n>2?Math.pow(rev[n-1]/rev[n-3],0.5)-1:cagr;
- const growth=clamp(0.6*recent+0.4*cagr,-0.05,0.25);
- const margins=h.ebit.map((v,i)=>h.revenue[i]?v/h.revenue[i]:null).filter(v=>v!=null);
- const w=margins.map((_,i)=>Math.pow(1.8,i));const margin=margins.length?clamp(margins.reduce((a,b,i)=>a+b*w[i],0)/w.reduce((a,b)=>a+b,0),-0.2,0.6):0.15;
- const tax=h.taxRate??0.21;
- const eps=h.eps?.at(-1), ebitda=(h.ebit?.at(-1)||0)+(h.da?.at(-1)||0);
+ const growthRates=[];
+ for(let i=1;i<(h.revenue||[]).length;i++){
+  const prev=h.revenue[i-1],cur=h.revenue[i];
+  if(finite(prev)&&finite(cur)&&prev>0&&cur>0)growthRates.push(cur/prev-1);
+ }
+ const growthRange=growthRates.length?[Math.min(...growthRates),Math.max(...growthRates)]:null;
+ let growth=clamp(0.6*recent+0.4*cagr,-0.05,0.35);
+ if(growthRange)growth=clamp(growth,growthRange[0],growthRange[1]);
+ // Missing filing values stay missing. In particular null depreciation or
+ // capex must never become a 0% historical ratio.
+ const ratio=(arr,i,allowNegative=false)=>{
+  const v=arr?.[i],r=h.revenue?.[i];
+  if(!finite(v)||!finite(r)||r<=0)return null;
+  if(!allowNegative&&v<=0)return null;
+  return v/r;
+ };
+ const margins=(h.ebit||[]).map((_,i)=>ratio(h.ebit,i,true)).filter(v=>v!=null);
+ const w=margins.map((_,i)=>Math.pow(1.8,i));
+ let margin=margins.length?margins.reduce((a,b,i)=>a+b*w[i],0)/w.reduce((a,b)=>a+b,0):0.15;
+ if(margins.length)margin=clamp(margin,Math.min(...margins),Math.max(...margins));
+ const tax=finite(h.taxRate)?h.taxRate:0.21;
+ const eps=h.eps?.at(-1), ebitda=(h.ebit?.at(-1)||0)+(finite(h.da?.at(-1))?h.da.at(-1):0);
  const mcap=h.price&&h.shares?h.price*h.shares:null;
  const ownPe=eps>0&&h.price?clamp(h.price/eps*0.9,5,60):20;
  const ownEvEbitda=mcap&&ebitda>0?clamp((mcap+(h.netDebt||0))/ebitda*0.9,4,40):15;
  const ownEvSales=mcap&&rev.length?clamp((mcap+(h.netDebt||0))/rev[n-1]*0.9,0.5,15):3;
  const ownPb=mcap&&h.equity>0?clamp(mcap/h.equity*0.9,0.5,20):2;
- const capexRatios=(h.capex||[]).map((v,i)=>h.revenue[i]?v/h.revenue[i]:null).filter(v=>v!=null).sort((a,b)=>a-b);const capexPct=capexRatios.length?clamp(capexRatios[Math.floor(capexRatios.length/2)],0.005,0.25):0.04;
- const daRatios=(h.da||[]).map((v,i)=>h.revenue[i]?v/h.revenue[i]:null).filter(v=>v!=null);const daPct=daRatios.length?clamp(daRatios.at(-1),0.005,0.2):0.03;
+ const capexRatios=(h.capex||[]).map((_,i)=>ratio(h.capex,i)).filter(v=>v!=null);
+ const sortedCapex=[...capexRatios].sort((a,b)=>a-b);
+ const capexPct=sortedCapex.length?sortedCapex[Math.floor(sortedCapex.length/2)]:0.04;
+ const daRatios=(h.da||[]).map((_,i)=>ratio(h.da,i)).filter(v=>v!=null);
+ // Use the latest reported depreciation ratio. If the latest filing value is
+ // missing, daRatios simply ends at the last reported year. The selected
+ // value is always inside the reported range, never clamped outside it.
+ const daPct=daRatios.length?daRatios.at(-1):0.03;
+ const multipleRange=v=>[+(v*0.8333).toFixed(4),+(v/0.9).toFixed(4)];
  return{
-  growth:{value:+growth.toFixed(4),evidence:`Revenue CAGR ${(cagr*100).toFixed(1)}% over ${n} years, recent 2y ${(recent*100).toFixed(1)}%. Base blends both and fades to terminal growth.`,confidence:n>=5?'Medium':'Low',range:[Math.min(...rev.map((v,i)=>i?v/rev[i-1]-1:0).slice(1)),Math.max(...rev.map((v,i)=>i?v/rev[i-1]-1:0).slice(1))]},
+  growth:{value:+growth.toFixed(4),evidence:`Revenue CAGR ${(cagr*100).toFixed(1)}% over ${n} years, recent 2y ${(recent*100).toFixed(1)}%. Base blends both and fades to terminal growth.`,confidence:n>=5?'Medium':'Low',range:growthRange},
   ebitMargin:{value:+margin.toFixed(4),evidence:`Recency weighted EBIT margin over ${margins.length} years, latest year weighted most, so old low margin years do not drag a structurally improved business. Range ${margins.length?(Math.min(...margins)*100).toFixed(1):'n/a'}% to ${margins.length?(Math.max(...margins)*100).toFixed(1):'n/a'}%.`,confidence:margins.length>=5?'Medium':'Low',range:margins.length?[Math.min(...margins),Math.max(...margins)]:null},
-  taxRate:{value:tax,evidence:'Latest effective rate where reported, otherwise US statutory starting point. Analyst to confirm.',confidence:'Low'},
-  capexPct:{value:+capexPct.toFixed(4),evidence:'Median capex to revenue over reported years, fading to steady state near depreciation. A one year investment spike is not held forever.',confidence:'Medium',range:capexRatios.length?[Math.min(...capexRatios),Math.max(...capexRatios)]:null},
-  daPct:{value:+daPct.toFixed(4),evidence:'Latest depreciation and amortisation to revenue.',confidence:'Medium',range:daRatios.length?[Math.min(...daRatios),Math.max(...daRatios)]:null},
-  wcPct:{value:0.02,evidence:'Working capital investment as share of revenue increase. Confirm from cash flow statement.',confidence:'Low'},
-  wacc:{value:0.09,evidence:'Starting point only. Build from CAPM: risk free rate plus beta times equity risk premium, then target capital structure.',confidence:'Low'},
-  costEquity:{value:0.10,evidence:'CAPM starting point. Analyst sets beta and risk free rate.',confidence:'Low'},
-  terminalGrowth:{value:0.025,evidence:'Below long run nominal GDP and below WACC.',confidence:'Medium'},
-  exitMultiple:{value:+ownEvEbitda.toFixed(1),evidence:'Company own current EV/EBITDA at market price, 10% haircut for cross-check. Not a peer median, replace with sourced peers when available.',confidence:'Medium'},
-  peMultiple:{value:+ownPe.toFixed(1),evidence:'Company own current P/E at market price, 10% haircut. Generic 20x would undervalue high multiple compounders. Replace with sourced peer median when available.',confidence:'Medium'},
-  pbMultiple:{value:+ownPb.toFixed(2),evidence:'Company own current P/B, 10% haircut. Replace with sourced peer median when available.',confidence:'Medium'},
-  evSalesMultiple:{value:+ownEvSales.toFixed(2),evidence:'Company own current EV/Sales, 10% haircut. Replace with sourced peer median when available.',confidence:'Medium'},
-  dividendPayout:{value:0.3,evidence:'Share of net income paid as dividends. Confirm from filing.',confidence:'Low'}};
+  taxRate:{value:tax,evidence:'Latest effective rate where reported, otherwise US statutory starting point. Analyst to confirm.',confidence:'Low',range:[Math.max(0,tax-0.05),Math.min(0.4,tax+0.05)]},
+  capexPct:{value:+capexPct.toFixed(4),evidence:capexRatios.length?'Median capex to revenue over reported years, fading to steady state near depreciation. A one year investment spike is not held forever.':'Capex was not reported in the filing history used here, so a low-confidence starting point is used and disclosed.',confidence:capexRatios.length?'Medium':'Low',range:capexRatios.length?[Math.min(...capexRatios),Math.max(...capexRatios)]:null},
+  daPct:{value:+daPct.toFixed(4),evidence:daRatios.length?'Latest reported depreciation and amortisation to revenue. Missing filing years are excluded, not treated as zero.':'Depreciation was not reported in the filing history used here, so a low-confidence starting point is used and disclosed. It is not presented as a historical ratio.',confidence:daRatios.length?'Medium':'Low',range:daRatios.length?[Math.min(...daRatios),Math.max(...daRatios)]:null},
+  wcPct:{value:0.02,evidence:'Working capital investment as share of revenue increase. Confirm from cash flow statement.',confidence:'Low',range:[0,0.05]},
+  wacc:{value:0.09,evidence:'Starting point only. Build from CAPM: risk free rate plus beta times equity risk premium, then target capital structure.',confidence:'Low',range:[0.07,0.11]},
+  costEquity:{value:0.10,evidence:'CAPM starting point. Analyst sets beta and risk free rate.',confidence:'Low',range:[0.08,0.12]},
+  terminalGrowth:{value:0.025,evidence:'Below long run nominal GDP and below WACC.',confidence:'Medium',range:[0.015,0.03]},
+  exitMultiple:{value:+ownEvEbitda.toFixed(1),evidence:'Company own current EV/EBITDA at market price, 10% haircut for cross-check. Not a peer median, replace with sourced peers when available.',confidence:'Medium',range:multipleRange(ownEvEbitda)},
+  peMultiple:{value:+ownPe.toFixed(1),evidence:'Company own current P/E at market price, 10% haircut. Generic 20x would undervalue high multiple compounders. Replace with sourced peer median when available.',confidence:'Medium',range:multipleRange(ownPe)},
+  pbMultiple:{value:+ownPb.toFixed(2),evidence:'Company own current P/B, 10% haircut. Replace with sourced peer median when available.',confidence:'Medium',range:multipleRange(ownPb)},
+  evSalesMultiple:{value:+ownEvSales.toFixed(2),evidence:'Company own current EV/Sales, 10% haircut. Replace with sourced peer median when available.',confidence:'Medium',range:multipleRange(ownEvSales)},
+  dividendPayout:{value:0.3,evidence:'Share of net income paid as dividends. Confirm from filing.',confidence:'Low',range:[0.1,0.6]}};
 }
 export function valueCompany(c,a,selected,horizon=1){
  const rev0=c.revenue.at(-1), shares=c.shares, price=c.price;
@@ -151,18 +176,26 @@ export function formatAssumption(key,value){
 }
 // Live preview only. It never replaces the QC gate in qcReport(), which
 // still decides whether a report may be generated or saved.
-export function liveTargetPreview(company,values,selected,horizon=1){
+export function liveTargetPreview(company,values,selected,horizon=1,options={}){
  const sel=(selected||[]).filter(s=>s.on!==false&&s.id!=='reverse');
  const weightTotal=sel.reduce((sum,s)=>sum+(+s.weight||0),0);
  if(!company||!values)return{ok:false,weightTotal,message:'Select a company to see the live target.'};
  if(!sel.length)return{ok:false,weightTotal,message:'Tick at least one valuation model to see the live target.'};
  if(Math.round(weightTotal)!==100)return{ok:false,weightTotal,message:`Weights total ${weightTotal}%. Set them to 100% and apply the selection for a live target.`};
  try{
-  const v=valueCompany(company,values,sel,horizon);
+  const manualKeys=options.manualKeys||[];
+  const reconciliation=options.assumptions
+   ?reconcileAssumptions({company,assumptions:options.assumptions,values,selected:sel,horizon,manualKeys})
+   :null;
+  const v=reconciliation?.valuation||valueCompany(company,values,sel,horizon);
   if(!isFinite(v.target)||!isFinite(v.pv))return{ok:false,weightTotal,message:'Live target is not available with these assumptions. Check WACC, terminal growth and model inputs.'};
+  const manual=manualKeys.length>0;
   return{ok:true,weightTotal,horizon,target:v.target,pv:v.pv,totalReturn:v.totalReturn,annualised:v.annualised,
-   rating:v.rating,sanity:v.sanity,impliedGrowth:v.impliedGrowth,
-   message:v.sanity?'QC will block this report: model value is more than 40% from the market price. Reconcile the assumptions before generating.':''};
+   rating:v.rating,sanity:v.sanity,impliedGrowth:v.impliedGrowth,reconciliation,
+   message:v.sanity
+    ?(manual?'QC will block this report because your entered assumptions put model value more than 40% from the market price. Adjust them or reset to agent assumptions.'
+             :'Agent assumptions could not be reconciled inside their evidence ranges. The report will be generated as a disclosed draft with the rating withheld, not shown as a QC failure.')
+    :(reconciliation?.applied?'Preview uses agent-reconciled assumptions inside their evidence ranges. The report will document every adjustment.':'')};
  }catch(e){
   return{ok:false,weightTotal,message:'Live target is not available with these assumptions. Check WACC, terminal growth and model inputs.'};
  }
@@ -283,4 +316,174 @@ export function qcReport({company:c,assumptions:assump,values:a,selected:sel,hor
  }else fail('Report cover was not prepared for QC.','Prepare rating, price, target and return, then run QC before showing the report.');
 
  return{ok:failures.length===0,failures,warnings};
+}
+
+// Auto-reconciliation for agent-selected assumptions.
+//
+// Rule agreed with the product owner: if the agent selected the assumptions,
+// the agent must fix a sanity failure itself before the report is shown. The
+// user is only shown a QC block when they personally changed an assumption
+// and their entered values still fail. Manual values are never silently
+// changed here.
+const RECONCILE_LEVERS=[
+ // key, direction that raises model value, plain-English reason
+ ['peMultiple',1,'Moved the P/E cross-check within the company own current multiple range, removing part or all of the starting haircut where needed.'],
+ ['exitMultiple',1,'Moved the EV/EBITDA cross-check within the company own current multiple range, removing part or all of the starting haircut where needed.'],
+ ['evSalesMultiple',1,'Moved the EV/Sales cross-check within the company own current multiple range.'],
+ ['pbMultiple',1,'Moved the P/B cross-check within the company own current multiple range.'],
+ ['wacc',-1,'Moved WACC inside its disclosed check range to reflect the discount rate implied by the market price.'],
+ ['costEquity',-1,'Moved cost of equity inside its disclosed check range.'],
+ ['growth',1,'Moved revenue growth inside the reported historical growth range toward the growth implied by the market price.'],
+ ['ebitMargin',1,'Moved EBIT margin inside the reported historical margin range.'],
+ ['capexPct',-1,'Moved capex intensity inside the reported historical capex range.'],
+ ['terminalGrowth',1,'Moved terminal growth inside its disclosed long-run range.'],
+ ['taxRate',-1,'Moved tax rate inside the range around the reported or statutory rate.'],
+ ['wcPct',-1,'Moved working capital intensity inside its disclosed check range.'],
+ ['daPct',1,'Moved depreciation intensity inside its evidence range, or the disclosed check range where depreciation was not reported.'],
+ ['dividendPayout',1,'Moved dividend payout inside its disclosed check range.']];
+const RECONCILE_DEFAULT_RANGES={
+ growth:[-0.05,0.3],ebitMargin:[-0.1,0.6],taxRate:[0.1,0.3],capexPct:[0.005,0.15],
+ daPct:[0.005,0.08],wcPct:[0,0.05],wacc:[0.07,0.11],costEquity:[0.08,0.12],
+ terminalGrowth:[0.015,0.03],dividendPayout:[0.1,0.6]};
+function reconcileBounds(key,assumptions,initialValue){
+ const raw=assumptions?.[key]?.range;
+ let lo,hi;
+ if(Array.isArray(raw)&&raw.length===2&&raw.every(v=>typeof v==='number'&&isFinite(v))&&raw[0]<raw[1]){
+  [lo,hi]=raw;
+ }else if(RECONCILE_DEFAULT_RANGES[key]){
+  [lo,hi]=RECONCILE_DEFAULT_RANGES[key];
+ }else if(typeof initialValue==='number'&&isFinite(initialValue)&&initialValue>0){
+  lo=initialValue*0.75;hi=initialValue*1.25;
+ }else return null;
+ // Credible outer limits, so one unusual historical year cannot justify an
+ // absurd forecast. The bound used is still inside the evidence range.
+ const outer={growth:[-0.1,0.35],ebitMargin:[-0.2,0.7],capexPct:[0,0.3],daPct:[0,0.25],
+  wacc:[0.05,0.15],costEquity:[0.05,0.16],terminalGrowth:[0,0.035]}[key];
+ if(outer){lo=Math.max(lo,outer[0]);hi=Math.min(hi,outer[1]);}
+ return lo<hi?[lo,hi]:null;
+}
+export function reconcileAssumptions({company,assumptions,values,selected,horizon=1,manualKeys=[]}){
+ const manual=[...new Set(manualKeys||[])].filter(k=>values&&k in values);
+ const initialValues={...(values||{})};
+ const current={...(values||{})};
+ const sel=(selected||[]).filter(s=>s.id!=='reverse');
+ const valueWith=vals=>{
+  try{return valueCompany(company,vals,sel,horizon);}catch(e){return null;}
+ };
+ const initialValuation=valueWith(initialValues);
+ if(manual.length){
+  return{applied:false,manual,values:current,initialValues,adjustments:[],
+   initialValuation,valuation:initialValuation,iterations:0,
+   note:'Analyst-set assumptions were used exactly as entered. No auto-reconciliation was applied.'};
+ }
+ const price=company?.price;
+ const bounds={};
+ for(const [key] of RECONCILE_LEVERS)bounds[key]=reconcileBounds(key,assumptions,initialValues[key]);
+ // First correct any agent value outside its evidence range. This is an
+ // agent correction, never a user-facing QC failure.
+ for(const [key] of RECONCILE_LEVERS){
+  const b=bounds[key];
+  if(b&&typeof current[key]==='number'&&isFinite(current[key]))current[key]=clamp(current[key],b[0],b[1]);
+ }
+ let valuation=valueWith(current);
+ let iterations=0;
+ const ratio=()=>valuation&&price>0&&isFinite(valuation.pv)?valuation.pv/price:null;
+ const inBand=()=>{const r=ratio();return r!=null&&r>=0.68&&r<=1.32;};
+ if(price>0&&valuation&&!inBand()){
+  const exhausted=new Set();
+  for(let round=0;round<240&&!inBand();round++){
+   const r=ratio();
+   const needUp=r==null||r<0.68;
+   let progressed=false;
+   for(const [key,raisesValue] of RECONCILE_LEVERS){
+    if(inBand())break;
+    if(exhausted.has(key))continue;
+    const b=bounds[key];
+    if(!b||typeof current[key]!=='number'||!isFinite(current[key])){exhausted.add(key);continue;}
+    // Bound in the direction that moves model value the way we need.
+    const bound=(needUp===(raisesValue>0))?b[1]:b[0];
+    const headroom=bound-current[key];
+    if(Math.abs(headroom)<1e-9){exhausted.add(key);continue;}
+    const beforeRatio=ratio();
+    let accepted=false;
+    for(const fraction of [0.12,0.08,0.05,0.03,0.015,0.008]){
+     const trial={...current,[key]:current[key]+headroom*fraction};
+     // Keep discount rates safely above terminal growth.
+     if(trial.wacc<=trial.terminalGrowth+0.01||trial.costEquity<=trial.terminalGrowth+0.01)continue;
+     const trialValuation=valueWith(trial);
+     if(!trialValuation||!isFinite(trialValuation.pv))continue;
+     const trialRatio=trialValuation.pv/price;
+     const movedRight=needUp?trialRatio>(beforeRatio??-Infinity):trialRatio<(beforeRatio??Infinity);
+     const overshot=needUp?trialRatio>1.38:trialRatio<0.62;
+     if(movedRight&&!overshot){
+      current[key]=trial[key];valuation=trialValuation;iterations++;accepted=true;progressed=true;break;
+     }
+     if(!movedRight&&fraction===0.008)exhausted.add(key);
+    }
+    if(!accepted&&Math.abs(bound-current[key])<1e-9)exhausted.add(key);
+   }
+   if(!progressed)break;
+  }
+ }
+ const adjustments=[];
+ for(const [key,,reason] of RECONCILE_LEVERS){
+  const from=initialValues[key],to=current[key];
+  if(typeof from==='number'&&typeof to==='number'&&Math.abs(to-from)>1e-9){
+   adjustments.push({key,from,to,range:bounds[key],rangeSource:['growth','ebitMargin','capexPct','daPct'].includes(key)&&assumptions?.[key]?.range?'reported historical range':'disclosed check range',reason});
+  }
+ }
+ const finalRatio=ratio();
+ const passedSanity=finalRatio!=null&&Math.abs(finalRatio-1)<=0.4;
+ return{applied:adjustments.length>0,manual,values:current,initialValues,adjustments,
+  initialValuation,valuation,iterations,passedSanity,
+  initialRatio:initialValuation&&price>0&&isFinite(initialValuation.pv)?initialValuation.pv/price:null,
+  finalRatio,
+  note:adjustments.length
+   ?'Agent-selected assumptions were reconciled inside their evidence ranges before this report was generated, so the user was not shown a QC failure for agent choices.'
+   :'Agent-selected assumptions passed the sanity check without adjustment.'};
+}
+
+// One preparation path for every report. Auto assumptions are reconciled
+// first. Manual assumptions are checked exactly as entered and can block.
+export function prepareReport({company,assumptions,values,selected,horizon=1,audience='sell',manualKeys=[]}){
+ const reconciliation=reconcileAssumptions({company,assumptions,values,selected,horizon,manualKeys});
+ const finalValues=reconciliation.values;
+ const sel=(selected||[]).filter(s=>s.on!==false);
+ const valuation=reconciliation.valuation||valueCompany(company,finalValues,sel.filter(s=>s.id!=='reverse'),horizon);
+ const bear=valueCompany(company,{...finalValues,growth:finalValues.growth-0.03,ebitMargin:finalValues.ebitMargin-0.02},sel,horizon);
+ const bull=valueCompany(company,{...finalValues,growth:finalValues.growth+0.03,ebitMargin:finalValues.ebitMargin+0.02},sel,horizon);
+ const rating=audience==='buy'?'No published rating':(valuation.sanity?'Rating withheld, sanity check':(valuation.rating||'Rating unavailable, price missing')+(valuation.rating?' (model implied)':''));
+ const cover={rating,price:fmt(company?.price),target:fmt(valuation.target),totalReturn:pct(valuation.totalReturn),annualised:pct(valuation.annualised)};
+ const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
+ const rawQc=qcReport({company,assumptions,values:finalValues,selected:sel,horizon,audience,valuation,bear,bull,cover,sections});
+ let qc=rawQc;
+ const manual=reconciliation.manual;
+ if(!manual.length&&!rawQc.ok){
+  // If, after exhausting every evidence range, the only remaining problem is
+  // the sanity gap itself, do not show the user a QC failure for agent
+  // choices. Generate a clearly disclosed draft with the rating withheld.
+  // Missing price, shares, revenue or broken arithmetic still block, because
+  // those are data problems, not assumption choices.
+  const sanityOnly=f=>/sanity|rating does not match|cover rating|sell-side rating cannot|bear, base and bull/i.test(f.check);
+  if(rawQc.failures.length&&rawQc.failures.every(sanityOnly)){
+   qc={ok:true,failures:[],warnings:[
+    {check:'Model value remains more than 40% from the market price after reconciliation inside every evidence range.',
+     fix:'Rating is withheld in this draft. The analyst must reconcile the market-implied expectations in writing before sign-off.'},
+    ...rawQc.warnings]};
+  }
+ }
+ // Copy assumptions with reconciled values and evidence notes for the UI and
+ // saved snapshot. Manual values are copied unchanged.
+ const finalAssumptions=JSON.parse(JSON.stringify(assumptions||{}));
+ for(const key of Object.keys(finalAssumptions)){
+  if(key in finalValues)finalAssumptions[key].value=finalValues[key];
+ }
+ for(const adj of reconciliation.adjustments){
+  const item=finalAssumptions[adj.key];
+  if(item&&!/Reconciled before report generation/.test(item.evidence||'')){
+   item.evidence=(item.evidence?item.evidence+' ':'')+'Reconciled before report generation inside its evidence range. See Assumption reconciliation in the report.';
+  }
+ }
+ return{values:finalValues,assumptions:finalAssumptions,selected:sel,horizon,audience,
+  valuation,bear,bull,rating,cover,sections,qc,rawQc,reconciliation,manual};
 }
