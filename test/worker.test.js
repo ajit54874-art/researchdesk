@@ -124,3 +124,72 @@ test('saved reports migration creates table and user index',()=>{
  assert.match(sql,/idx_saved_reports_user_updated/);
  assert.doesNotMatch(sql,/\u2014/);
 });
+
+import {buildFinancials,edgarSeries} from '../src/worker.js';
+const row=(start,end,val,extra={})=>({start,end,val,form:'10-K',fp:'FY',filed:end,accn:'0000000000-26-000001',...extra});
+const factsOf=tags=>({facts:{'us-gaap':Object.fromEntries(Object.entries(tags).map(([t,rows])=>[t,{units:{USD:rows}}]))}});
+
+test('EDGAR merges alias tags per period when a company switches tags (NVDA pattern)',()=>{
+ const facts=factsOf({
+  RevenueFromContractWithCustomerExcludingAssessedTax:[
+   row('2020-02-01','2021-01-31',167e9),row('2021-02-01','2022-01-30',26914e6)],
+  Revenues:[
+   row('2021-02-01','2022-01-30',26914e6),row('2022-01-31','2023-01-29',26974e6),
+   row('2023-01-30','2024-01-28',60922e6),row('2024-01-29','2025-01-26',130497e6),
+   row('2025-01-27','2026-01-25',215938e6)],
+  NetIncomeLoss:[row('2025-01-27','2026-01-25',120067e6)],
+  DepreciationDepletionAndAmortization:[row('2025-01-27','2026-01-25',2843e6)],
+ });
+ const fin=buildFinancials(facts,1045810);
+ assert.deepEqual(fin.periodEnds,['2022-01-30','2023-01-29','2024-01-28','2025-01-26','2026-01-25']);
+ assert.equal(fin.revenue.at(-1),215938);
+ assert.equal(fin.netIncome.at(-1),120067);
+ assert.equal(fin.da.at(-1),2843);
+ assert.equal(fin.sources.revenue.at(-1).tag,'Revenues');
+ assert.equal(fin.sources.revenue.at(-1).derived,false);
+});
+test('EDGAR rejects quarterly durations and amended filing wins for a period',()=>{
+ const facts=factsOf({Revenues:[
+  row('2025-01-01','2025-12-31',100e9,{filed:'2026-02-01'}),
+  row('2025-10-01','2025-12-31',30e9,{filed:'2026-02-01'}), // Q4 inside 10-K, fp FY
+  row('2025-01-01','2025-12-31',101e9,{form:'10-K/A',filed:'2026-03-01'}),
+  row('2024-01-01','2024-12-31',90e9,{filed:'2025-02-01'}),
+ ]});
+ const s=edgarSeries(facts,['Revenues'],'USD','flow');
+ assert.equal(s.rows.length,2);
+ assert.equal(s.rows.at(-1).val,101e9);
+ assert.equal(s.rows.at(-1).form,'10-K/A');
+});
+test('missing net income, EBIT and D&A are derived from reported components with formula',()=>{
+ const facts=factsOf({
+  Revenues:[row('2025-01-01','2025-12-31',100e9)],
+  GrossProfit:[row('2025-01-01','2025-12-31',60e9)],
+  SellingGeneralAndAdministrativeExpense:[row('2025-01-01','2025-12-31',20e9)],
+  ResearchAndDevelopmentExpense:[row('2025-01-01','2025-12-31',10e9)],
+  IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest:
+   [row('2025-01-01','2025-12-31',28e9)],
+  IncomeTaxExpenseBenefit:[row('2025-01-01','2025-12-31',6e9)],
+  NetIncomeLossAttributableToNoncontrollingInterest:[row('2025-01-01','2025-12-31',1e9)],
+  Depreciation:[row('2025-01-01','2025-12-31',3e9)],
+  AmortizationOfIntangibleAssets:[row('2025-01-01','2025-12-31',2e9)],
+ });
+ const fin=buildFinancials(facts,1);
+ assert.equal(fin.ebit.at(-1),30000);
+ assert.equal(fin.netIncome.at(-1),21000);
+ assert.equal(fin.da.at(-1),5000);
+ assert.equal(fin.derived.ebit.at(-1),true);
+ assert.match(fin.sources.netIncome.at(-1).formula,/Pre-tax income - income tax/);
+ assert.equal(fin.sources.da.at(-1).derived,true);
+ assert.ok(fin.sources.da.at(-1).components.length>=2);
+ assert.deepEqual(fin.dataQuality.missing,['capex']);
+});
+test('net income falls back to ProfitLoss when NetIncomeLoss stops (MA pattern)',()=>{
+ const facts=factsOf({
+  Revenues:[row('2024-01-01','2024-12-31',30e9),row('2025-01-01','2025-12-31',32791e6)],
+  NetIncomeLoss:[row('2013-01-01','2013-12-31',3116e6)],
+  ProfitLoss:[row('2024-01-01','2024-12-31',13e9),row('2025-01-01','2025-12-31',14968e6)],
+ });
+ const fin=buildFinancials(facts,1141391);
+ assert.equal(fin.netIncome.at(-1),14968);
+ assert.equal(fin.sources.netIncome.at(-1).tag,'ProfitLoss');
+});
