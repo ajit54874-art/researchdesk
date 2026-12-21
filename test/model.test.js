@@ -22,3 +22,69 @@ test('amazon like fixture plausible and horizon works',()=>{
  const v1=valueCompany(c,a,sel,1),v5=valueCompany(c,a,sel,5);
  assert.ok(v1.target>150&&v1.target<300);assert.ok(v5.target>v1.target);assert.equal(v1.sanity,false);
 });
+
+import{qcReport,fmt,pct}from'../public/model.js';
+function qcFixture(c,horizon=5,audience='sell'){
+ const assump=deriveAssumptions(c);const a={};for(const k in assump)a[k]=assump[k].value;
+ const sel=[{id:'dcf-fcff',weight:34},{id:'ev-ebitda',weight:33},{id:'pe',weight:33}];
+ const v=valueCompany(c,a,sel,horizon);
+ const bear=valueCompany(c,{...a,growth:a.growth-0.03,ebitMargin:a.ebitMargin-0.02},sel,horizon);
+ const bull=valueCompany(c,{...a,growth:a.growth+0.03,ebitMargin:a.ebitMargin+0.02},sel,horizon);
+ const cover={rating:audience==='buy'?'No published rating':(v.rating||'Rating unavailable')+' (model implied)',price:fmt(c.price),target:fmt(v.target),totalReturn:pct(v.totalReturn),annualised:pct(v.annualised)};
+ const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
+ return{company:c,assumptions:assump,values:a,selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections};
+}
+const AMZN={name:'AMAZON COM INC',ticker:'AMZN',priceSource:'Yahoo Finance delayed quote',revenue:[469822,514000,575000,638000,716924],ebit:[24879,12248,36852,68593,80300],netIncome:[33364,-2722,30425,59248,77000],da:[34000,42000,48000,54000,60000],capex:[61000,63000,48000,83000,110000],shares:10600,price:264.38,netDebt:-20000,equity:280000,eps:[3.2,-0.27,2.9,5.53,7.17],roe:.27};
+const MSFT={name:'MICROSOFT CORP',ticker:'MSFT',priceSource:'Yahoo Finance delayed quote',revenue:[168088,198270,211915,245122,281724],ebit:[69916,83383,88523,109433,128528],netIncome:[61271,72361,72361,88136,101832],da:[10700,12000,13500,15000,18000],capex:[20622,28107,28107,44477,64551],shares:7430,price:510,netDebt:-30000,equity:238268,eps:[8.05,9.65,9.68,11.86,13.64],roe:.43};
+const AAPL={name:'APPLE INC',ticker:'AAPL',priceSource:'Yahoo Finance delayed quote',revenue:[365817,394328,383285,391035,416161],ebit:[108949,119437,114301,123216,133050],netIncome:[94680,99803,96995,93736,112010],da:[11284,11104,11519,11445,11698],capex:[11085,10708,10959,9447,12715],shares:14800,price:270,netDebt:55000,equity:65000,eps:[5.61,6.11,6.13,6.08,7.46],roe:1.5};
+test('QC passes AMZN MSFT AAPL at 5 year horizon, sell and buy',()=>{
+ for(const c of [AMZN,MSFT,AAPL]){
+  const sell=qcReport(qcFixture(c,5,'sell'));
+  assert.equal(sell.ok,true,c.ticker+' sell: '+JSON.stringify(sell.failures));
+  const buy=qcReport(qcFixture(c,5,'buy'));
+  assert.equal(buy.ok,true,c.ticker+' buy: '+JSON.stringify(buy.failures));
+ }
+});
+test('QC horizon: 5 year target differs and mismatch is blocked',()=>{
+ const f=qcFixture(AMZN,5,'sell');
+ assert.equal(f.valuation.horizon,5);
+ assert.ok(f.valuation.target>f.valuation.target12);
+ const bad=qcReport({...f,horizon:1});
+ assert.equal(bad.ok,false);assert.ok(bad.failures.some(x=>/Horizon mismatch/.test(x.check)));
+});
+test('QC blocks missing price and null cover',()=>{
+ const f=qcFixture(MSFT,1,'sell');
+ const bad=qcReport({...f,company:{...MSFT,price:null,priceSource:'n/a'},cover:{...f.cover,price:'n/a',rating:'null (model implied)'}});
+ assert.equal(bad.ok,false);
+ assert.ok(bad.failures.some(x=>/price is missing/i.test(x.check)));
+ assert.ok(bad.failures.some(x=>/Cover field/.test(x.check)));
+});
+test('QC blocks sanity failure and unlabelled multiple',()=>{
+ const f=qcFixture(AAPL,1,'sell');
+ const assump=JSON.parse(JSON.stringify(f.assumptions));assump.peMultiple.evidence='Generic starting point.';
+ const bad=qcReport({...f,assumptions:assump,valuation:{...f.valuation,sanity:true,pv:f.company.price*0.4}});
+ assert.equal(bad.ok,false);
+ assert.ok(bad.failures.some(x=>/sanity/i.test(x.check)));
+ assert.ok(bad.failures.some(x=>/not labelled|generic/i.test(x.check)));
+});
+test('QC flags assumption outside historical range',()=>{
+ const f=qcFixture(AMZN,5,'sell');
+ const values={...f.values,ebitMargin:0.35};
+ const v=valueCompany(f.company,values,f.selected,5);
+ const bear=valueCompany(f.company,{...values,growth:values.growth-0.03,ebitMargin:values.ebitMargin-0.02},f.selected,5);
+ const bull=valueCompany(f.company,{...values,growth:values.growth+0.03,ebitMargin:values.ebitMargin+0.02},f.selected,5);
+ const cover={rating:(v.rating||'Hold')+' (model implied)',price:fmt(f.company.price),target:fmt(v.target),totalReturn:pct(v.totalReturn),annualised:pct(v.annualised)};
+ const qc=qcReport({...f,values,valuation:v,bear,bull,cover});
+ assert.ok(qc.warnings.some(x=>/ebitMargin.*outside its historical range/.test(x.check)),JSON.stringify(qc));
+});
+test('QC blocks wrong audience sections and rating not on 12m',()=>{
+ const buy=qcFixture(MSFT,5,'buy');
+ const badBuy=qcReport({...buy,sections:['rating','estimates','risks'],cover:{...buy.cover,rating:'Buy (model implied)'}});
+ assert.equal(badBuy.ok,false);
+ assert.ok(badBuy.failures.some(x=>/published rating|missing/.test(x.check)));
+ const sell=qcFixture(MSFT,5,'sell');
+ const wrongRating=sell.valuation.rating==='Buy'?'Sell':'Buy';
+ const badSell=qcReport({...sell,valuation:{...sell.valuation,rating:wrongRating},cover:{...sell.cover,rating:wrongRating+' (model implied)'}});
+ assert.equal(badSell.ok,false);
+ assert.ok(badSell.failures.some(x=>/12-month/.test(x.check)));
+});
