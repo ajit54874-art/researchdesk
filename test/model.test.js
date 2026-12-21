@@ -307,3 +307,11 @@ test('same industry companies get company-specific assumptions with factor table
  assert.ok(deriveAssumptions(fast,10).growth.value<aFast.growth.value);
  assert.ok(deriveAssumptions(slow,10).growth.value<aSlow.growth.value);
 });
+test('QC warns not blocks when terminal value exceeds EV due to negative forecast FCF PV (COST pattern)',()=>{
+ const assump=deriveAssumptions(AMZN,1),vals={};for(const k in assump)vals[k]=assump[k].value;
+ const p=prepareReport({company:AMZN,assumptions:assump,values:vals,selected:[{id:'dcf-fcff',weight:34},{id:'ev-ebitda',weight:33},{id:'pe',weight:33}],horizon:1,audience:'sell',manualKeys:[]});
+ const v={...p.valuation,tvShare:1.12};
+ const qc=qcReport({company:AMZN,assumptions:assump,values:p.values,selected:[{id:'dcf-fcff',weight:34},{id:'ev-ebitda',weight:33},{id:'pe',weight:33}],horizon:1,audience:'sell',valuation:v,bear:p.bear,bull:p.bull,cover:p.cover,sections:p.sections});
+ assert.equal(qc.ok,true,JSON.stringify(qc.failures));
+ assert.ok(qc.warnings.some(w=>/over 100%/.test(w.check)));
+});
