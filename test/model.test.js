@@ -14,3 +14,11 @@ test('fcfe only respected',()=>{
  const v=valueCompany(c,a,[{id:'dcf-fcfe',weight:100}],1);
  assert.deepEqual(v.used,['dcf-fcfe']);
 });
+test('amazon like fixture plausible and horizon works',()=>{
+ const c={revenue:[469822,514000,575000,638000,716924],ebit:[24879,12248,36852,68593,80300],netIncome:[33364,-2722,30425,59248,77000],da:[34000,42000,48000,54000,60000],capex:[61000,63000,48000,83000,110000],shares:10600,price:264.38,netDebt:-20000,equity:280000,eps:[3.2,-0.27,2.9,5.53,7.17],roe:.27};
+ const a={};for(const k in deriveAssumptions(c))a[k]=deriveAssumptions(c)[k].value;
+ assert.ok(a.peMultiple>25);assert.ok(a.ebitMargin>0.08);
+ const sel=[{id:'dcf-fcff',weight:34},{id:'ev-ebitda',weight:33},{id:'pe',weight:33}];
+ const v1=valueCompany(c,a,sel,1),v5=valueCompany(c,a,sel,5);
+ assert.ok(v1.target>150&&v1.target<300);assert.ok(v5.target>v1.target);assert.equal(v1.sanity,false);
+});
