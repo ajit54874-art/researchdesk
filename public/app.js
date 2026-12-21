@@ -465,7 +465,7 @@ window.generate=()=>{
  <tr><td>Free cash flow to equity</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcfe,0)}</td>`).join('')}</tr>
  <tr><td>EPS, USD</td>${v.rows.slice(0,5).map(r=>`<td>${company.shares?fmt(r.netIncome/company.shares):'n/a'}</td>`).join('')}</tr></table>
  <h3>Key ratios</h3>
- <table><tr><th>Ratio</th><th>Latest actual</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
+ <table><tr><th>Ratio</th><th>Latest actual (${company.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
  <tr><td>Revenue growth</td><td>${pct(company.revenue.at(-1)/company.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/company.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
  <tr><td>EBIT margin</td><td>${pct(company.ebit.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].ebit/v.rows[0].revenue)}</td><td>${pct(v.rows[2].ebit/v.rows[2].revenue)}</td><td>${pct(v.rows[4].ebit/v.rows[4].revenue)}</td></tr>
  <tr><td>Net margin</td><td>${pct(company.netIncome.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].netIncome/v.rows[0].revenue)}</td><td>${pct(v.rows[2].netIncome/v.rows[2].revenue)}</td><td>${pct(v.rows[4].netIncome/v.rows[4].revenue)}</td></tr>

@@ -117,7 +117,7 @@ function ratioRows(d){
  const epsAt=i=>c.shares?rows[i].netIncome/c.shares:null;
  const peAt=i=>epsAt(i)>0?c.price/epsAt(i):null;
  return[
-  ['Ratio','Latest actual','+1E','+3E','+5E'],
+  ['Ratio',`Latest actual (${c.years?.at(-1)||'year n/a'})`,'+1E','+3E','+5E'],
   ['Revenue growth',pct(c.revenue.at(-1)/c.revenue.at(-2)-1),pct(rows[0].revenue/c.revenue.at(-1)-1),pct(rows[2].revenue/rows[1].revenue-1),pct(rows[4].revenue/rows[3].revenue-1)],
   ['EBIT margin',pct(c.ebit.at(-1)/c.revenue.at(-1)),pct(rows[0].ebit/rows[0].revenue),pct(rows[2].ebit/rows[2].revenue),pct(rows[4].ebit/rows[4].revenue)],
   ['Net margin',pct(c.netIncome.at(-1)/c.revenue.at(-1)),pct(rows[0].netIncome/rows[0].revenue),pct(rows[2].netIncome/rows[2].revenue),pct(rows[4].netIncome/rows[4].revenue)],
