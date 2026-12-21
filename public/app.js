@@ -20,7 +20,7 @@ function loginView(){
  <button onclick="signup()">Create account</button></div>`;
 }
 window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('pw').value})});
- token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){msg.textContent=e.message;}};
+ token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){document.getElementById('msg').textContent=e.message;}};
 window.signup=async()=>{try{const d=await api('/api/auth/signup',{method:'POST',body:JSON.stringify({name:document.getElementById('name').value,email:document.getElementById('email2').value,password:document.getElementById('pw2').value,ownerCode:document.getElementById('owner').value})});
  alert(d.message);}catch(e){alert(e.message);}};
 window.showUsers=async()=>{const users=await api('/api/users');
@@ -73,25 +73,28 @@ function renderWork(rec){
  <button onclick="applySelection()">Apply selection</button>
  <button class="secondary" onclick="replaceRecommended()">Replace with recommended set</button>
  <h3>Target timeline: <span id="hlab">${horizon} year</span></h3>
- <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="horizon=+this.value;hlab.textContent=horizon+' year'">
+ <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
  <div class="card"><h2>3. Assumptions, evidence based</h2>
  ${Object.entries(assump).map(([k,a])=>`<div class="row"><label style="flex:2"><b>${k}</b><br><span class="small">${esc(a.evidence)} Confidence: ${a.confidence}.</span></label>
- <input style="flex:1" type="number" step="0.001" value="${a.value}" onchange="assump['${k}'].value=+this.value"></div>`).join('')}
+ <input style="flex:1" type="number" step="0.001" value="${a.value}" onchange="setAssump('${k}',this.value)"></div>`).join('')}
  </div>
  <div class="card" id="controls"><h2>4. Generate report, one click</h2>
- <div class="row"><button class="secondary" onclick="audience='sell';generate()">Generate sell-side report</button>
- <button class="secondary" onclick="audience='buy';generate()">Generate buy-side memo</button></div>
+ <div class="row"><button class="secondary" onclick="setAudience('sell')">Generate sell-side report</button>
+ <button class="secondary" onclick="setAudience('buy')">Generate buy-side memo</button></div>
  <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p></div>
  <div id="report"></div>`;
  window._rec=rec;
 }
+window.setHorizon=v=>{horizon=+v;document.getElementById('hlab').textContent=horizon+' year';};
+window.setAssump=(k,v)=>{assump[k].value=+v;};
+window.setAudience=a=>{audience=a;generate();};
 window.toggleModel=(id,on)=>{const s=selected.find(x=>x.id===id);s.on=on;if(!on)s.weight=0;applied=false;renderWork(window._rec);};
 window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;};
 window.applySelection=()=>{
  const total=selected.filter(s=>s.on&&s.id!=='reverse').reduce((a,s)=>a+s.weight,0);
- if(Math.round(total)!==100){wmsg.textContent=`Weights must total 100%. Current total ${total}%.`;return;}
- applied=true;wmsg.textContent='Selection applied and locked: '+selected.filter(s=>s.on).map(s=>s.id+' '+s.weight+'%').join(', ');
+ if(Math.round(total)!==100){document.getElementById('wmsg').textContent=`Weights must total 100%. Current total ${total}%.`;return;}
+ applied=true;document.getElementById('wmsg').textContent='Selection applied and locked: '+selected.filter(s=>s.on).map(s=>s.id+' '+s.weight+'%').join(', ');
 };
 window.replaceRecommended=()=>{const rec=window._rec;const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
@@ -109,12 +112,12 @@ window.generate=()=>{
  const bull=valueCompany(company,{...aVals(),growth:aVals().growth+0.03,ebitMargin:aVals().ebitMargin+0.02},sel,horizon);
  const title=audience==='sell'?'Sell-side equity research report':'Buy-side investment committee memo';
  const rating=audience==='buy'?'No published rating':(v.sanity?'Rating withheld, sanity check':(v.rating||'Rating unavailable, price missing')+(v.rating?' (model implied)':''));
- report.innerHTML=`<article class="report" contenteditable="true">
+ document.getElementById('report').innerHTML=`<article class="report" contenteditable="true">
  <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
  <h1>${esc(company.name)} (${company.ticker})</h1>
  <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>$${fmt(company.price)}</b></div>
  <div>${horizon}-year target<b>$${fmt(v.target)}</b></div><div>Implied return<b>${pct(v.totalReturn)}</b>${pct(v.annualised)} a year</div></div>
- ${v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(aVals().growth)}. Check assumptions before publishing.</p>`:''}
+ ${v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(aVals().growth)}. This usually means the market is pricing faster growth, higher margins, or a lower discount rate than the model, or the model multiples are too conservative. Do not publish until the analyst reconciles that gap in writing.</p>`:''}
  <h2>Key points</h2><ul>
  <li>Revenue ${fmt(company.revenue.at(-1),0)} USD m in ${company.years.at(-1)}, EBIT margin ${pct(company.ebit.at(-1)/company.revenue.at(-1))}.</li>
  <li>Valuation uses ${sel.map(s=>s.id).join(', ')} at the weights applied by the analyst.</li>
@@ -150,13 +153,14 @@ window.generate=()=>{
  <tr><td>ROE</td><td>${pct(company.roe)}</td><td colspan="3">See assumptions, equity rolls with retained earnings in full model</td></tr>
  <tr><td>Net debt, USD m</td><td>${fmt(company.netDebt,0)}</td><td colspan="3">Backend sourced from filing, cash and debt in appendix sources</td></tr></table>
  <p class="small">Forecasts are model estimates from the assumptions above, not company guidance or consensus. Ratios use current price where shown.</p>
- <h2>4. Risks</h2>
+ ${audience==='sell'?`<h2>4. Catalysts and what to watch</h2><p>Next filing, guidance change, margin delivery against the assumption range, capex intensity, and capital return. Rating and target are for external clients and must be confirmed by the named analyst at sign-off, with conflicts and disclosures in the appendix.</p>`:`<h2>4. Variant view and portfolio decision</h2><p>Market implied growth is ${pct(v.impliedGrowth)} against our assumed ${pct(aVals().growth)}. The variant view is that gap. Downside to bear case is ${pct(bear.target/company.price-1)}, upside to bull case is ${pct(bull.target/company.price-1)}. Size the position so bear case loss fits the portfolio risk budget, add only on evidence that growth or margin is tracking above the break triggers, and exit or trim if revenue growth or EBIT margin falls outside the historical range for two filings. This memo is internal, no rating is published.</p>`}
+ <h2>5. Risks</h2>
  <p>Key risks are growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, and filing restatements. Break triggers: revenue growth or EBIT margin outside the historical range shown in assumptions, or net debt rising while free cash flow falls.</p>
- ${audience==='buy'?`<h2>Conclusion</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
+ ${audience==='buy'?`<h2>6. Conclusion for the investment committee</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
  <h2>Appendix: sources, method, disclosures</h2>
  <p>Financials from SEC EDGAR XBRL filings. ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
  </article>
  <p id="controls"><button onclick="window.print()">Download or print PDF</button></p>`;
- report.scrollIntoView({behavior:'smooth'});
+ document.getElementById('report').scrollIntoView({behavior:'smooth'});
 };
 boot();
