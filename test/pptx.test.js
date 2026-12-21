@@ -1,0 +1,74 @@
+import test from 'node:test';import assert from 'node:assert';
+import{deriveAssumptions,prepareReport}from'../public/model.js';
+import{buildReportPptx,PPTX_SLIDE_TITLES,crc32}from'../public/pptx.js';
+
+const AMZN={name:'AMAZON COM INC',ticker:'AMZN',sector:'Retail-Catalog & Mail-Order Houses',sic:'5961',
+ priceSource:'Yahoo Finance delayed quote',years:[2021,2022,2023,2024,2025],
+ revenue:[469822,514000,575000,638000,716924],ebit:[24879,12248,36852,68593,80300],
+ netIncome:[33364,-2722,30425,59248,77000],da:[34000,42000,48000,54000,60000],
+ capex:[61000,63000,48000,83000,110000],shares:10600,price:264.38,netDebt:-20000,
+ equity:280000,eps:[3.2,-0.27,2.9,5.53,7.17],roe:.27,
+ filings:[{form:'10-K',filed:'2026-02-01',url:'https://www.sec.gov/example'}]};
+
+function pptData(audience){
+ const assump=deriveAssumptions(AMZN,5),vals={};
+ for(const k in assump)vals[k]=assump[k].value;
+ const selected=[{id:'dcf-fcff',on:true,weight:34},{id:'ev-ebitda',on:true,weight:33},{id:'pe',on:true,weight:33}];
+ const p=prepareReport({company:AMZN,assumptions:assump,values:vals,selected,horizon:5,audience,manualKeys:[]});
+ assert.equal(p.qc.ok,true,JSON.stringify(p.qc.failures));
+ return{company:AMZN,audience,horizon:5,rating:p.rating,selected,vals:p.values,
+  assumptions:p.assumptions,valuation:p.valuation,bear:p.bear,bull:p.bull,
+  horizonProfile:p.horizonProfile,reconciliation:p.reconciliation,date:'21/12/2026'};
+}
+function unzipNames(bytes){
+ // Stored ZIP: walk local headers, verify CRCs, return name to text map.
+ const dec=new TextDecoder(),files=new Map();let pos=0;
+ const u16=o=>bytes[o]|(bytes[o+1]<<8),u32=o=>(bytes[o]|(bytes[o+1]<<8)|(bytes[o+2]<<16)|(bytes[o+3]<<24))>>>0;
+ while(pos+4<=bytes.length&&bytes[pos]===0x50&&bytes[pos+1]===0x4B&&bytes[pos+2]===3&&bytes[pos+3]===4){
+  const crc=u32(pos+14),size=u32(pos+18),nameLen=u16(pos+26),extraLen=u16(pos+28);
+  const name=dec.decode(bytes.slice(pos+30,pos+30+nameLen));
+  const data=bytes.slice(pos+30+nameLen+extraLen,pos+30+nameLen+extraLen+size);
+  assert.equal(crc32(data),crc,name+' CRC');
+  files.set(name,dec.decode(data));
+  pos+=30+nameLen+extraLen+size;
+ }
+ return files;
+}
+for(const audience of['sell','buy']){
+ test(`PPTX ${audience}: fixed 10-slide template, valid zip package`,()=>{
+  const{bytes,filename,slideCount,titles}=buildReportPptx(pptData(audience));
+  assert.equal(slideCount,10);
+  assert.deepEqual(titles,PPTX_SLIDE_TITLES[audience]);
+  assert.match(filename,new RegExp(`ResearchDesk-AMZN-${audience}-side-5year\\.pptx`));
+  assert.equal(bytes[0],0x50);assert.equal(bytes[1],0x4B);
+  const files=unzipNames(bytes);
+  for(const part of['[Content_Types].xml','_rels/.rels','ppt/presentation.xml',
+   'ppt/slideMasters/slideMaster1.xml','ppt/slideLayouts/slideLayout1.xml','ppt/theme/theme1.xml',
+   'docProps/core.xml','docProps/app.xml'])assert.ok(files.has(part),part);
+  const slideParts=[...files.keys()].filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n));
+  assert.equal(slideParts.length,10);
+  const all=[...files.values()].join('\n');
+  assert.ok(!all.includes('\u2014'),'no em dash in PPTX');
+  assert.match(files.get('ppt/slides/slide1.xml'),/AMAZON COM INC \(AMZN\)/);
+  assert.match(files.get('ppt/slides/slide4.xml'),/Football field/);
+  assert.match(files.get('ppt/slides/slide5.xml'),/WACC/);
+  assert.match(files.get('ppt/slides/slide6.xml'),/Free cash flow to firm/);
+  assert.match(files.get('ppt/slides/slide7.xml'),/EBIT margin/);
+  assert.match(files.get('ppt/slides/slide9.xml'),/Assumptions and company factors/);
+  assert.match(files.get('ppt/slides/slide10.xml'),/SEC EDGAR/);
+  if(audience==='buy'){
+   assert.match(files.get('ppt/slides/slide1.xml'),/No published rating/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/Downside, sizing and break triggers/);
+  }else{
+   assert.match(files.get('ppt/slides/slide8.xml'),/Catalysts and risks/);
+  }
+ });
+}
+test('PPTX template is identical structure for another company',()=>{
+ const other={...AMZN,name:'MICROSOFT CORP',ticker:'MSFT',price:510};
+ const data=pptData('sell');data.company=other;
+ const a=buildReportPptx(pptData('sell')),b=buildReportPptx(data);
+ assert.equal(a.slideCount,b.slideCount);
+ assert.deepEqual(a.titles,b.titles);
+ assert.deepEqual([...unzipNames(a.bytes).keys()],[...unzipNames(b.bytes).keys()]);
+});
