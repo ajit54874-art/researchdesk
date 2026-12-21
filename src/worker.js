@@ -81,7 +81,7 @@ export default{async fetch(req,env){
    const salt=crypto.randomUUID();const id=crypto.randomUUID();
    try{await env.DB.prepare('INSERT INTO users(id,name,email,pw_hash,salt,role,status,created_at) VALUES(?,?,?,?,?,?,?,?)')
     .bind(id,name,email.toLowerCase(),await hashPw(password,salt),salt,isOwner?'admin':'user',isOwner?'approved':'pending',Date.now()).run();}
-   catch(e){return json({error:'Account already exists'},409);}
+   catch(e){return json({error:String(e.message||e).includes('UNIQUE')?'Account already exists':'Signup failed: '+String(e.message||e)},409);}
    return json({status:isOwner?'approved':'pending',message:isOwner?'Admin account created. Sign in.':'Account created. Waiting for admin approval.'});}
   if(p==='/api/auth/login'&&req.method==='POST'){
    const{email,password}=await req.json();
