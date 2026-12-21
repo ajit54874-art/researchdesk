@@ -15,6 +15,57 @@ async function user(req,env){
  const th=await sha(t);
  return env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`).bind(th,Date.now()).first();
 }
+let savedReportsTableReady=false;
+async function ensureSavedReportsTable(env){
+ if(savedReportsTableReady)return;
+ await env.DB.prepare(`CREATE TABLE IF NOT EXISTS saved_reports(
+  id TEXT PRIMARY KEY,user_id TEXT NOT NULL,title TEXT NOT NULL,ticker TEXT NOT NULL,
+  company_name TEXT NOT NULL,audience TEXT NOT NULL CHECK(audience IN ('sell','buy')),
+  horizon INTEGER NOT NULL CHECK(horizon BETWEEN 1 AND 10),rating TEXT,price REAL,target REAL,
+  report_html TEXT NOT NULL,state_json TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)`).run();
+ await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_saved_reports_user_updated
+  ON saved_reports(user_id, updated_at DESC)`).run();
+ savedReportsTableReady=true;
+}
+export function sanitizeReportHtml(html){
+ return String(html||'')
+  .replace(/<(script|style|iframe|object|embed|form|link|meta|base)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'')
+  .replace(/<(script|style|iframe|object|embed|form|link|meta|base|input|button)\b[^>]*\/?>/gi,'')
+  .replace(/\son\w+\s*=\s*"[^"]*"/gi,'')
+  .replace(/\son\w+\s*=\s*'[^']*'/gi,'')
+  .replace(/\son\w+\s*=\s*[^\s>]+/gi,'')
+  .replace(/\s(srcdoc|formaction|xlink:href)\s*=\s*"[^"]*"/gi,'')
+  .replace(/\s(srcdoc|formaction|xlink:href)\s*=\s*'[^']*'/gi,'')
+  .replace(/(href|src)\s*=\s*"\s*javascript:[\s\S]*?"/gi,'$1="#"')
+  .replace(/(href|src)\s*=\s*'\s*javascript:[\s\S]*?'/gi,"$1='#'");
+}
+const cleanText=(v,max)=>String(v??'').trim().slice(0,max);
+const finiteOrNull=v=>typeof v==='number'&&isFinite(v)?v:null;
+export function validateSavedReport(body){
+ if(!body||typeof body!=='object'||Array.isArray(body))return{error:'Report payload is required.'};
+ const title=cleanText(body.title,180),ticker=cleanText(body.ticker,24).toUpperCase();
+ const companyName=cleanText(body.companyName,180),audience=cleanText(body.audience,8);
+ const horizon=Number(body.horizon),rating=cleanText(body.rating,80)||null;
+ const price=finiteOrNull(body.price),target=finiteOrNull(body.target);
+ const reportHtml=sanitizeReportHtml(body.reportHtml);
+ const state=body.state&&typeof body.state==='object'&&!Array.isArray(body.state)?body.state:null;
+ if(!title||!ticker||!companyName)return{error:'Title, ticker and company name are required.'};
+ if(!['sell','buy'].includes(audience))return{error:'Audience must be sell or buy.'};
+ if(!Number.isInteger(horizon)||horizon<1||horizon>10)return{error:'Horizon must be a whole number from 1 to 10.'};
+ if(reportHtml.length<20)return{error:'Report content is required.'};
+ if(reportHtml.length>500000)return{error:'Report content is too large to save.'};
+ if(!state)return{error:'Report state is required so the report can be reopened.'};
+ let stateJson;
+ try{stateJson=JSON.stringify(state);}catch(e){return{error:'Report state could not be saved.'};}
+ if(stateJson.length>750000)return{error:'Report state is too large to save.'};
+ const id=body.id?cleanText(body.id,80):null;
+ if(body.id&&!id)return{error:'Saved report id is invalid.'};
+ return{value:{id,title,ticker,companyName,audience,horizon,rating,price,target,reportHtml,stateJson}};
+}
+const reportMeta=r=>r?{id:r.id,title:r.title,ticker:r.ticker,companyName:r.companyName||r.company_name,
+ audience:r.audience,horizon:r.horizon,rating:r.rating,price:r.price,target:r.target,
+ createdAt:r.createdAt??r.created_at,updatedAt:r.updatedAt??r.updated_at}:null;
 async function edgar(url){const r=await fetch(url,{headers:{'User-Agent':UA,'Accept-Encoding':'gzip, deflate',Host:new URL(url).host}});if(!r.ok)throw new Error('EDGAR '+r.status);return r;}
 let tickersCache=null;
 async function tickers(){if(tickersCache)return tickersCache;const r=await edgar('https://www.sec.gov/files/company_tickers.json');tickersCache=Object.values(await r.json());return tickersCache;}
@@ -73,6 +124,53 @@ export default{async fetch(req,env){
   if(p==='/api/company'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    return json(await company(url.searchParams.get('cik'),url.searchParams.get('ticker')));}
+  if(p==='/api/reports'||p.startsWith('/api/reports/')){
+   if(!env.DB)return json({error:'Database not configured. Create D1 and bind DB, see README.'},503);
+   const u=await user(req,env);
+   if(!u||u.status!=='approved')return json({error:'approval required'},403);
+   await ensureSavedReportsTable(env);
+   const reportId=p==='/api/reports'?null:decodeURIComponent(p.slice('/api/reports/'.length));
+   if(reportId&&reportId.includes('/'))return json({error:'not found'},404);
+   if(p==='/api/reports'&&req.method==='GET'){
+    const r=await env.DB.prepare(`SELECT id,title,ticker,company_name AS companyName,audience,horizon,rating,price,target,
+     created_at AS createdAt,updated_at AS updatedAt FROM saved_reports
+     WHERE user_id=? ORDER BY updated_at DESC LIMIT 100`).bind(u.id).all();
+    return json((r.results||[]).map(reportMeta));
+   }
+   if(p==='/api/reports'&&req.method==='POST'){
+    const checked=validateSavedReport(await req.json().catch(()=>null));
+    if(checked.error)return json({error:checked.error},400);
+    const v=checked.value,now=Date.now();
+    if(v.id){
+     const r=await env.DB.prepare(`UPDATE saved_reports SET title=?,ticker=?,company_name=?,audience=?,horizon=?,
+      rating=?,price=?,target=?,report_html=?,state_json=?,updated_at=? WHERE id=? AND user_id=?`)
+      .bind(v.title,v.ticker,v.companyName,v.audience,v.horizon,v.rating,v.price,v.target,v.reportHtml,v.stateJson,now,v.id,u.id).run();
+     if(!r?.meta?.changes)return json({error:'Saved report not found.'},404);
+     const row=await env.DB.prepare(`SELECT id,title,ticker,company_name AS companyName,audience,horizon,rating,price,target,
+      created_at AS createdAt,updated_at AS updatedAt FROM saved_reports WHERE id=? AND user_id=?`).bind(v.id,u.id).first();
+     return json(reportMeta(row));
+    }
+    const id=crypto.randomUUID();
+    await env.DB.prepare(`INSERT INTO saved_reports(id,user_id,title,ticker,company_name,audience,horizon,rating,price,target,
+     report_html,state_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+     .bind(id,u.id,v.title,v.ticker,v.companyName,v.audience,v.horizon,v.rating,v.price,v.target,v.reportHtml,v.stateJson,now,now).run();
+    return json(reportMeta({...v,id,createdAt:now,updatedAt:now}),201);
+   }
+   if(reportId&&req.method==='GET'){
+    const row=await env.DB.prepare(`SELECT id,title,ticker,company_name AS companyName,audience,horizon,rating,price,target,
+     report_html AS reportHtml,state_json AS stateJson,created_at AS createdAt,updated_at AS updatedAt
+     FROM saved_reports WHERE id=? AND user_id=?`).bind(reportId,u.id).first();
+    if(!row)return json({error:'Saved report not found.'},404);
+    let state={};try{state=JSON.parse(row.stateJson||'{}');}catch(e){}
+    return json({...reportMeta(row),reportHtml:row.reportHtml,state});
+   }
+   if(reportId&&req.method==='DELETE'){
+    const r=await env.DB.prepare('DELETE FROM saved_reports WHERE id=? AND user_id=?').bind(reportId,u.id).run();
+    if(!r?.meta?.changes)return json({error:'Saved report not found.'},404);
+    return json({ok:true});
+   }
+   return json({error:'method not allowed'},405);
+  }
   if(!env.DB&&p.startsWith('/api/auth'))return json({error:'Database not configured. Create D1 and bind DB, see README.'},503);
   if(p==='/api/auth/signup'&&req.method==='POST'){
    const{name,email,password,ownerCode}=await req.json();
@@ -101,7 +199,9 @@ export default{async fetch(req,env){
    const r=await env.DB.prepare('SELECT id,name,email,role,status,created_at FROM users ORDER BY created_at').all();return json(r.results);}
   if(p==='/api/users/status'&&req.method==='POST'){const u=await user(req,env);if(!u||u.role!=='admin')return json({error:'admin only'},403);
    const{id,status}=await req.json();
-   if(status==='remove'){await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id).run();
+   if(status==='remove'){await ensureSavedReportsTable(env);
+    await env.DB.prepare('DELETE FROM saved_reports WHERE user_id=?').bind(id).run();
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id).run();
     await env.DB.prepare('DELETE FROM users WHERE id=? AND role!=?').bind(id,'admin').run();}
    else{await env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id).run();
     if(status!=='approved')await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id).run();}
