@@ -184,3 +184,72 @@ test('unreconcilable auto model is disclosed draft, not QC failure',()=>{
   selected:[{id:'nav',weight:100}],horizon:5,manualKeys:['growth']});
  assert.equal(rec.applied,false);
 });
+
+import{horizonProfile,scenarioDeltas,applyHorizonAssumptions}from'../public/model.js';
+test('assumptions adjust by timeframe: fade, mean revert, normalise, WACC stable',()=>{
+ const a1=deriveAssumptions(AMZN,1),a5=deriveAssumptions(AMZN,5),a10=deriveAssumptions(AMZN,10);
+ // Growth fades toward terminal growth as horizon lengthens.
+ assert.ok(a1.growth.value>a5.growth.value&&a5.growth.value>a10.growth.value,
+  `growth should fade: ${a1.growth.value} ${a5.growth.value} ${a10.growth.value}`);
+ assert.ok(a10.growth.value>0.025,'faded growth stays above terminal growth');
+ // Margin mean-reverts from recent toward long-run average.
+ assert.ok(a1.ebitMargin.value>a5.ebitMargin.value&&a5.ebitMargin.value>a10.ebitMargin.value);
+ // Capex moves toward depreciation.
+ const gap=a=>Math.abs(a.capexPct.value-a.daPct.value);
+ assert.ok(gap(a1)>gap(a5)&&gap(a5)>gap(a10),'capex should converge to depreciation');
+ // Multiples normalise down over longer horizons.
+ assert.ok(a1.peMultiple.value>a5.peMultiple.value&&a5.peMultiple.value>a10.peMultiple.value);
+ assert.ok(a1.exitMultiple.value>a10.exitMultiple.value);
+ // WACC and cost of equity deliberately stable at every horizon.
+ for(const a of [a1,a5,a10]){assert.equal(a.wacc.value,0.09);assert.equal(a.costEquity.value,0.10);}
+ // Confidence falls with horizon, horizon basis is in the evidence.
+ assert.equal(a1.growth.confidence,'Medium');
+ assert.equal(a10.growth.confidence,'Low');
+ for(const a of [a1,a5,a10])for(const k of ['growth','ebitMargin','capexPct','wacc','peMultiple']){
+  assert.match(a[k].evidence,/Horizon basis/);
+  assert.equal(a[k].horizon,a===a1?1:a===a5?5:10);
+ }
+ assert.match(a10.wacc.evidence,/held stable/);
+ assert.match(a5.growth.evidence,/faded/);
+ // Profile and scenario band widen with horizon.
+ assert.ok(scenarioDeltas(1).growthDelta<scenarioDeltas(5).growthDelta);
+ assert.ok(scenarioDeltas(5).growthDelta<scenarioDeltas(10).growthDelta);
+ assert.ok(scenarioDeltas(1).marginDelta<scenarioDeltas(10).marginDelta);
+ assert.equal(horizonProfile(1).phase,'near');
+ assert.equal(horizonProfile(10).phase,'long');
+});
+test('horizon change updates agent assumptions live, manual values preserved',()=>{
+ const a1=deriveAssumptions(AMZN,1);
+ for(const k in a1)a1[k].autoValue=a1[k].value;
+ // Analyst manually sets growth; everything else stays agent-selected.
+ a1.growth.value=0.2;
+ const a5=applyHorizonAssumptions(AMZN,a1,['growth'],5);
+ assert.equal(a5.growth.value,0.2,'manual growth must be preserved exactly');
+ assert.ok(a5.growth.autoValue<deriveAssumptions(AMZN,1).growth.value,
+  'agent autoValue must move to the 5-year basis');
+ assert.match(a5.growth.evidence,/Horizon basis \(5 years/);
+ // Agent assumptions moved to the 5-year basis.
+ const fresh5=deriveAssumptions(AMZN,5);
+ assert.equal(a5.ebitMargin.value,fresh5.ebitMargin.value);
+ assert.equal(a5.peMultiple.value,fresh5.peMultiple.value);
+ assert.equal(a5.capexPct.value,fresh5.capexPct.value);
+ assert.equal(a5.ebitMargin.autoValue,fresh5.ebitMargin.value);
+ // No manual keys: everything follows the horizon.
+ const a10=applyHorizonAssumptions(AMZN,a1,[],10);
+ assert.equal(a10.growth.value,deriveAssumptions(AMZN,10).growth.value);
+});
+test('prepared report scenario band widens and basis is documented by horizon',()=>{
+ const sel=[{id:'dcf-fcff',weight:34,on:true},{id:'ev-ebitda',weight:33,on:true},{id:'pe',weight:33,on:true}];
+ const bands={};
+ for(const h of [1,5,10]){
+  const assump=deriveAssumptions(AMZN,h);
+  const prepared=prepareReport({company:AMZN,assumptions:assump,values:valuesOf(assump),
+   selected:sel,horizon:h,audience:'sell'});
+  assert.equal(prepared.qc.ok,true,'horizon '+h+': '+JSON.stringify(prepared.qc.failures));
+  assert.equal(prepared.horizonProfile.horizon,h);
+  assert.ok(prepared.bear.target<prepared.valuation.target&&prepared.valuation.target<prepared.bull.target);
+  bands[h]=(prepared.bull.target-prepared.bear.target)/prepared.valuation.target;
+ }
+ assert.ok(bands[1]<bands[5]&&bands[5]<bands[10],
+  `relative scenario band should widen: ${JSON.stringify(bands)}`);
+});
