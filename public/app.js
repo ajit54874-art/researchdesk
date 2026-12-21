@@ -10,7 +10,7 @@ const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'a
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function boot(){
  if(token){try{me=await api('/api/auth/me');}catch(e){token=null;localStorage.removeItem('rd_token');}}
- userbar.innerHTML=me?`${esc(me.name)} <button class="secondary" onclick="showLibrary()">Saved reports</button> ${me.role==='admin'&&me.pending?`<button class="secondary" onclick="showUsers()">Users (${me.pending} pending)</button>`:me.role==='admin'?'<button class="secondary" onclick="showUsers()">Users</button>':''} <button class="secondary" onclick="logout()">Sign out</button>`:'';
+ userbar.innerHTML=me?`<span style="display:inline-block;line-height:1.1">${esc(me.name)}${me.role==='admin'?'<br><span class="small">Owner</span>':''}</span> <button class="secondary" onclick="showLibrary()">Saved reports</button> ${me.role==='admin'&&me.pending?`<button class="secondary" onclick="showUsers()">Users (${me.pending} pending)</button>`:me.role==='admin'?'<button class="secondary" onclick="showUsers()">Users</button>':''} <button class="secondary" onclick="logout()">Sign out</button>`:'';
  if(!me)return loginView();
  homeView();
 }
