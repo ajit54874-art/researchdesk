@@ -47,8 +47,10 @@ async function company(cik,ticker){
   sources[k]=s.rows.map(r=>({tag:s.tag,form:r.form,filed:r.filed,end:r.end,accession:r.accn,
    url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${(r.accn||'').replaceAll('-','')}/${r.accn}-index.html`}));}
  let price=null,priceSource='n/a';
- try{const r=await fetch(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`);
-  const txt=await r.text();const line=txt.trim().split('\n')[1];if(line){price=parseFloat(line.split(',')[6]);priceSource='Stooq delayed quote';}}catch(e){}
+ try{const r=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':'Mozilla/5.0'}});
+  const d=await r.json();const meta=d?.chart?.result?.[0]?.meta;if(meta?.regularMarketPrice){price=meta.regularMarketPrice;priceSource='Yahoo Finance delayed quote';}}catch(e){}
+ if(!price){try{const r=await fetch(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`);
+  const txt=await r.text();const line=txt.trim().split('\n')[1];if(line){const v=parseFloat(line.split(',')[6]);if(v>0){price=v;priceSource='Stooq delayed quote';}}}catch(e){}}
  const recent=sub.filings?.recent;const filings=[];
  if(recent)for(let i=0;i<Math.min(8,recent.form.length);i++)filings.push({form:recent.form[i],filed:recent.filingDate[i],accession:recent.accessionNumber[i],
   url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${recent.accessionNumber[i].replaceAll('-','')}/${recent.primaryDocument[i]}`});
