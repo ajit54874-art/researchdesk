@@ -1,12 +1,14 @@
-import{MODELS,recommend,deriveAssumptions,valueCompany,qcReport,fmt,pct}from'/model.js';
+import{MODELS,recommend,deriveAssumptions,valueCompany,qcReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
+const el=id=>document.getElementById(id);
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
+let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=false;
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d;};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function boot(){
  if(token){try{me=await api('/api/auth/me');}catch(e){token=null;localStorage.removeItem('rd_token');}}
- userbar.innerHTML=me?`${esc(me.name)} ${me.role==='admin'&&me.pending?`<button class="secondary" onclick="showUsers()">Users (${me.pending} pending)</button>`:me.role==='admin'?'<button class="secondary" onclick="showUsers()">Users</button>':''} <button class="secondary" onclick="logout()">Sign out</button>`:'';
+ userbar.innerHTML=me?`${esc(me.name)} <button class="secondary" onclick="showLibrary()">Saved reports</button> ${me.role==='admin'&&me.pending?`<button class="secondary" onclick="showUsers()">Users (${me.pending} pending)</button>`:me.role==='admin'?'<button class="secondary" onclick="showUsers()">Users</button>':''} <button class="secondary" onclick="logout()">Sign out</button>`:'';
  if(!me)return loginView();
  homeView();
 }
@@ -33,31 +35,163 @@ window.showUsers=async()=>{const users=await api('/api/users');
  <button class="secondary" onclick="setStatus('${u.id}','remove')">Remove</button></td></tr>`).join('')}</table>
  <p><button onclick="boot()">Back</button></p></div>`;};
 window.setStatus=async(id,status)=>{await api('/api/users/status',{method:'POST',body:JSON.stringify({id,status})});boot();};
-function homeView(){
- company=null;applied=false;
- app.innerHTML=`<div class="card"><h1>1. Search and select company</h1>
+function searchCardHtml(){
+ return`<div class="card"><h1>1. Search and select company</h1>
  <p class="small">US listed companies, live SEC EDGAR filings. Reporting in local currency, USD.</p>
+ <div class="actions">
+  <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
+  <button class="secondary" onclick="showLibrary()">My saved reports</button>
+ </div>
+ <p id="homeMsg" class="small">New here? The sample loads Microsoft, applies the recommended models and generates a sell-side report in one click.</p>
  <input id="q" placeholder="Type company name or ticker, for example Microsoft or MSFT" autocomplete="off">
  <div id="results" class="dropdown"></div><div id="work"></div></div>`;
- q.oninput=async()=>{if(q.value.length<1){results.innerHTML='';return;}
-  const d=await api('/api/search?q='+encodeURIComponent(q.value));
-  results.innerHTML=d.map(x=>`<div onclick="pick(${x.cik},'${x.ticker}','${esc(x.name).replaceAll("'","")}')"><b>${x.ticker}</b> ${esc(x.name)}</div>`).join('');};
 }
+function bindSearch(){
+ const qEl=el('q'),resultsEl=el('results');if(!qEl||!resultsEl)return;
+ qEl.oninput=async()=>{if(qEl.value.length<1){resultsEl.innerHTML='';return;}
+  const d=await api('/api/search?q='+encodeURIComponent(qEl.value));
+  resultsEl.innerHTML=d.map(x=>`<div onclick="pick(${x.cik},'${x.ticker}','${esc(x.name).replaceAll("'","")}')"><b>${x.ticker}</b> ${esc(x.name)}</div>`).join('');};
+}
+function ensureWorkShell(){
+ if(el('work'))return;
+ app.innerHTML=searchCardHtml();bindSearch();
+ if(company&&el('q'))el('q').value=company.name;
+}
+function homeView(){
+ company=null;assump=null;selected=[];applied=false;currentSavedId=null;generatedSnapshot=null;lastReportHtml='';
+ app.innerHTML=searchCardHtml();bindSearch();
+}
+window.loadSample=async()=>{
+ if(sampleLoading)return;
+ sampleLoading=true;
+ if(!el('q'))homeView();
+ const btn=el('sampleBtn'),msg=el('homeMsg');
+ if(btn){btn.disabled=true;btn.textContent='Loading Microsoft sample...';}
+ if(msg)msg.textContent='Loading Microsoft from SEC EDGAR, applying recommended models and running QC.';
+ try{
+  horizon=1;audience='sell';
+  const results=await api('/api/search?q='+encodeURIComponent('MSFT'));
+  const msft=results.find(x=>x.ticker==='MSFT');
+  if(!msft)throw new Error('Microsoft was not found in the live company search.');
+  await pick(msft.cik,msft.ticker,msft.name);
+  applySelection();
+  if(!applied)throw new Error('Recommended model weights could not be applied.');
+  setAudience('sell');
+  const note=document.createElement('p');
+  note.className='small sample-note';
+  note.textContent='Sample report: Microsoft, recommended models, 1-year sell-side view. Change any assumption slider to see the live target move, then regenerate.';
+  el('report')?.prepend(note);
+ }catch(e){
+  if(msg)msg.textContent='Sample could not load: '+e.message;
+  else alert('Sample could not load: '+e.message);
+ }finally{
+  sampleLoading=false;
+  const currentBtn=el('sampleBtn');
+  if(currentBtn){currentBtn.disabled=false;currentBtn.textContent='Try Microsoft sample report';}
+ }
+};
+function captureReportHtml(){
+ const reportEl=el('report');
+ if(reportEl&&reportEl.innerHTML.trim())lastReportHtml=reportEl.innerHTML;
+}
+window.backToWorkspace=()=>{
+ if(company&&assump&&selected.length){
+  renderWork(window._rec||recommend(company.sector,company.sic));
+  if(lastReportHtml&&el('report')){
+   el('report').innerHTML=lastReportHtml;
+   if(generatedSnapshot&&lastReportHtml.includes('generatedReport')&&!lastReportHtml.includes('data-save-report'))
+    el('report').insertAdjacentHTML('beforeend',reportControlsHtml());
+  }
+ }else homeView();
+};
+const audienceLabel=a=>a==='buy'?'Buy-side memo':'Sell-side report';
+const savedDate=v=>v?new Date(v).toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'short'}):'';
+window.showLibrary=async()=>{
+ captureReportHtml();
+ app.innerHTML=`<div class="card"><h1>My saved reports</h1>
+ <p class="small">Only you can see, open or delete reports in your library.</p>
+ <div class="actions"><button class="secondary" onclick="backToWorkspace()">Back to workspace</button>
+ <button onclick="loadSample()">Try Microsoft sample report</button></div>
+ <div id="library"><p>Loading saved reports...</p></div></div>`;
+ try{
+  const reports=await api('/api/reports');
+  const box=el('library');if(!box)return;
+  if(!reports.length){
+   box.innerHTML=`<p>No saved reports yet.</p><p class="small">Generate a report, check it, then click Save report. It will appear here for reopening, editing and PDF download.</p>`;
+   return;
+  }
+  box.innerHTML=reports.map(r=>`<div class="library-item">
+   <div><b>${esc(r.title)}</b><br><span class="small">${esc(r.ticker)} | ${audienceLabel(r.audience)} | ${r.horizon}-year target $${fmt(r.target)} | Price $${fmt(r.price)}${r.rating?' | '+esc(r.rating):''}<br>Saved ${savedDate(r.updatedAt)}</span></div>
+   <div class="actions"><button onclick="openSavedReport('${r.id}')">Open</button>
+   <button class="secondary" onclick="deleteSavedReport('${r.id}')">Delete</button></div></div>`).join('');
+ }catch(e){
+  const box=el('library');if(box)box.innerHTML=`<p class="warn">Saved reports could not load: ${esc(e.message)}</p>`;
+ }
+};
+window.openSavedReport=async(id)=>{
+ app.innerHTML='<div class="card"><p>Opening saved report...</p></div>';
+ try{
+  const r=await api('/api/reports/'+encodeURIComponent(id));
+  currentSavedId=r.id;
+  generatedSnapshot=r.state?.snapshot||r.state||null;
+  lastReportHtml=r.reportHtml;
+  app.innerHTML=`<div class="card no-print"><h1>${esc(r.title)}</h1>
+  <p class="small">${esc(r.ticker)} | ${audienceLabel(r.audience)} | ${r.horizon}-year target $${fmt(r.target)} | Saved ${savedDate(r.updatedAt)}. Edit the report below, then save changes.</p>
+  <div class="actions">
+   <button class="secondary" onclick="showLibrary()">Back to saved reports</button>
+   ${generatedSnapshot?.company?'<button class="secondary" onclick="restoreSavedInputs()">Restore inputs</button>':''}
+   <button data-save-report onclick="saveReport()">Save changes</button>
+   <button class="secondary" onclick="window.print()">Download or print PDF</button>
+   <button class="secondary" onclick="deleteSavedReport('${r.id}')">Delete</button>
+  </div><p id="saveMsg" class="small"></p></div>
+  <div id="report">${r.reportHtml}</div>`;
+  const article=el('report')?.querySelector('article');
+  if(article){article.id='generatedReport';article.contentEditable='true';}
+ }catch(e){
+  app.innerHTML=`<div class="card"><h1>Saved report could not open</h1><p class="warn">${esc(e.message)}</p>
+  <button class="secondary" onclick="showLibrary()">Back to saved reports</button></div>`;
+ }
+};
+window.restoreSavedInputs=()=>{
+ const s=generatedSnapshot;
+ if(!s?.company)return;
+ captureReportHtml();
+ company=s.company;assump=s.assump;selected=s.selected;horizon=s.horizon||1;audience=s.audience||'sell';applied=true;
+ window._rec=s.rec||recommend(company.sector,company.sic);
+ renderWork(window._rec);
+ if(el('report'))el('report').innerHTML=lastReportHtml+reportControlsHtml();
+ const article=el('report')?.querySelector('article');
+ if(article){article.id='generatedReport';article.contentEditable='true';}
+ el('report')?.scrollIntoView({behavior:'smooth'});
+};
+window.deleteSavedReport=async(id)=>{
+ if(!confirm('Delete this saved report? This cannot be undone.'))return;
+ try{
+  await api('/api/reports/'+encodeURIComponent(id),{method:'DELETE'});
+  if(currentSavedId===id){currentSavedId=null;generatedSnapshot=null;lastReportHtml='';}
+  showLibrary();
+ }catch(e){alert('Delete failed: '+e.message);}
+};
 window.pick=async(cik,ticker,name)=>{
- q.value=name;results.innerHTML='';
- work.innerHTML='<p>Loading SEC EDGAR filings...</p>';
+ const qEl=el('q'),resultsEl=el('results'),workEl=el('work');
+ if(qEl)qEl.value=name;
+ if(resultsEl)resultsEl.innerHTML='';
+ if(workEl)workEl.innerHTML='<p>Loading SEC EDGAR filings...</p>';
  company=await api(`/api/company?cik=${cik}&ticker=${ticker}`);
  assump=deriveAssumptions(company);
+ currentSavedId=null;generatedSnapshot=null;lastReportHtml='';
  const rec=recommend(company.sector,company.sic);
  const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
  selected.find(s=>s.on).weight+=100-w*rec.ids.length;
+ applied=false;
  renderWork(rec);
 };
 function aVals(){const o={};for(const k in assump)o[k]=assump[k].value;return o;}
 function renderWork(rec){
+ ensureWorkShell();
  const fin=(label,arr,key)=>`<tr><td>${label}</td>${arr.map((v,i)=>`<td class="num" onclick="sourcePop('${key}',${i})">${fmt(v,0)}</td>`).join('')}</tr>`;
- work.innerHTML=`
+ el('work').innerHTML=`
  <h2>${esc(company.name)} (${company.ticker})</h2>
  <p class="small">${esc(company.sector)} | Price $${fmt(company.price)} (${esc(company.priceSource)}) | USD million unless per share. Tap any number for its SEC source.</p>
  <table><tr><th>USD m</th>${company.years.map(y=>`<th>${y}</th>`).join('')}</tr>
@@ -68,7 +202,7 @@ function renderWork(rec){
  ${MODELS.map(m=>{const s=selected.find(x=>x.id===m.id);return`<div class="row" style="align-items:center">
   <label style="flex:3"><input type="checkbox" style="width:auto" ${s.on?'checked':''} onchange="toggleModel('${m.id}',this.checked)">
   ${m.name} ${rec.ids.includes(m.id)?'<span class="badge">RECOMMENDED</span>':''}<br><span class="small">${m.use}</span></label>
-  <input style="flex:1" type="number" value="${s.weight}" onchange="setWeight('${m.id}',this.value)" aria-label="weight percent"></div>`;}).join('')}
+  <input style="flex:1" type="number" value="${s.weight}" oninput="setWeight('${m.id}',this.value)" aria-label="weight percent"></div>`;}).join('')}
  <p id="wmsg" class="small"></p>
  <button onclick="applySelection()">Apply selection</button>
  <button class="secondary" onclick="replaceRecommended()">Replace with recommended set</button>
@@ -76,8 +210,18 @@ function renderWork(rec){
  <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
  <div class="card"><h2>3. Assumptions, evidence based</h2>
- ${Object.entries(assump).map(([k,a])=>`<div class="row"><label style="flex:2"><b>${k}</b><br><span class="small">${esc(a.evidence)} Confidence: ${a.confidence}.</span></label>
- <input style="flex:1" type="number" step="0.001" value="${a.value}" onchange="setAssump('${k}',this.value)"></div>`).join('')}
+ <p class="small">Move a slider or type a value. The live target preview updates immediately. QC still checks every assumption before a report can be generated.</p>
+ <div id="livePreview" class="live-preview" aria-live="polite"></div>
+ ${Object.entries(assump).map(([k,a])=>{const cfg=sliderRange(k,a.value);return`<div class="assumption">
+  <div class="assumption-head"><label for="slider-${k}"><b>${esc(cfg.label)}</b></label>
+  <span id="assumpVal-${k}" class="assumption-value">${formatAssumption(k,a.value)}</span></div>
+  <p class="small">${esc(a.evidence)} Confidence: ${a.confidence}.</p>
+  <div class="slider-row">
+   <input id="slider-${k}" class="slider" type="range" min="${cfg.min}" max="${cfg.max}" step="${cfg.step}" value="${a.value}"
+    oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} slider">
+   <input id="assump-${k}" type="number" step="${cfg.step}" value="${a.value}"
+    oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} value">
+  </div></div>`;}).join('')}
  </div>
  <div class="card" id="controls"><h2>4. Generate report, one click</h2>
  <div class="row"><button class="secondary" onclick="setAudience('sell')">Generate sell-side report</button>
@@ -85,16 +229,40 @@ function renderWork(rec){
  <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p></div>
  <div id="report"></div>`;
  window._rec=rec;
+ updateLiveTarget();
 }
-window.setHorizon=v=>{horizon=+v;document.getElementById('hlab').textContent=horizon+' year';};
-window.setAssump=(k,v)=>{assump[k].value=+v;};
+function updateLiveTarget(){
+ const box=el('livePreview');if(!box||!company||!assump)return;
+ const preview=liveTargetPreview(company,aVals(),selected,horizon);
+ if(!preview.ok){
+  box.innerHTML=`<b>Live target preview</b><span>${esc(preview.message)}</span>`;
+  return;
+ }
+ box.innerHTML=`<div><span class="small">${horizon}-year live target</span><b>$${fmt(preview.target)}</b></div>
+ <div><span class="small">Model value today</span><b>$${fmt(preview.pv)}</b></div>
+ <div><span class="small">Implied return</span><b>${pct(preview.totalReturn)}</b><span class="small">${pct(preview.annualised)} a year</span></div>
+ <div><span class="small">12-month rating check</span><b>${preview.sanity?'QC blocked':esc(preview.rating||'Check price')}</b></div>
+ ${preview.message?`<p class="warn">${esc(preview.message)}</p>`:'<p class="small">Preview only. Generate the report to run full QC and save it.</p>'}`;
+}
+window.setHorizon=v=>{horizon=+v;const label=el('hlab');if(label)label.textContent=horizon+' year';updateLiveTarget();};
+window.setAssump=(k,v)=>{
+ if(String(v).trim()==='')return;
+ const value=Number(v);if(!assump?.[k]||!isFinite(value))return;
+ assump[k].value=value;
+ const slider=el('slider-'+k),input=el('assump-'+k),label=el('assumpVal-'+k);
+ if(slider&&Number(slider.value)!==value)slider.value=value;
+ if(input&&Number(input.value)!==value)input.value=value;
+ if(label)label.textContent=formatAssumption(k,value);
+ updateLiveTarget();
+};
 window.setAudience=a=>{audience=a;generate();};
 window.toggleModel=(id,on)=>{const s=selected.find(x=>x.id===id);s.on=on;if(!on)s.weight=0;applied=false;renderWork(window._rec);};
-window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;};
+window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;updateLiveTarget();};
 window.applySelection=()=>{
  const total=selected.filter(s=>s.on&&s.id!=='reverse').reduce((a,s)=>a+s.weight,0);
- if(Math.round(total)!==100){document.getElementById('wmsg').textContent=`Weights must total 100%. Current total ${total}%.`;return;}
- applied=true;document.getElementById('wmsg').textContent='Selection applied and locked: '+selected.filter(s=>s.on).map(s=>s.id+' '+s.weight+'%').join(', ');
+ if(Math.round(total)!==100){el('wmsg').textContent=`Weights must total 100%. Current total ${total}%.`;updateLiveTarget();return;}
+ applied=true;el('wmsg').textContent='Selection applied and locked: '+selected.filter(s=>s.on).map(s=>s.id+' '+s.weight+'%').join(', ');
+ updateLiveTarget();
 };
 window.replaceRecommended=()=>{const rec=window._rec;const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
@@ -104,6 +272,41 @@ window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i]||company.sources[ke
  popup.innerHTML=s?`<b>Source</b><p>XBRL tag: ${esc(s.tag)}<br>Form ${esc(s.form)}, filed ${esc(s.filed)}, period end ${esc(s.end)}<br>Accession ${esc(s.accession)}</p>
  <p><a href="${s.url}" target="_blank" rel="noopener">Open company report in new window</a></p>
  <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`:'Source not reported in filing.';};
+const cloneJson=v=>JSON.parse(JSON.stringify(v));
+function reportControlsHtml(){
+ return`<div id="controls" class="actions no-print">
+ <button data-save-report onclick="saveReport()">${currentSavedId?'Save changes':'Save report'}</button>
+ <button class="secondary" onclick="window.print()">Download or print PDF</button>
+ <button class="secondary" onclick="showLibrary()">My saved reports</button>
+ </div><p id="saveMsg" class="small no-print"></p>`;
+}
+window.saveReport=async()=>{
+ const article=el('generatedReport');
+ const msg=el('saveMsg');
+ if(!article||!generatedSnapshot?.company){
+  if(msg)msg.textContent='Generate a report first, then save it.';
+  else alert('Generate a report first, then save it.');
+  return;
+ }
+ const s=generatedSnapshot;
+ const payload={id:currentSavedId||undefined,title:s.title,ticker:s.company.ticker,companyName:s.company.name,
+  audience:s.audience,horizon:s.horizon,rating:s.rating,price:s.price,target:s.target,
+  reportHtml:article.outerHTML,state:{snapshot:s}};
+ const buttons=document.querySelectorAll('[data-save-report]');
+ buttons.forEach(b=>{b.disabled=true;b.textContent='Saving...';});
+ if(msg)msg.textContent='Saving to your library...';
+ try{
+  const saved=await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
+  currentSavedId=saved.id;
+  buttons.forEach(b=>{b.disabled=false;b.textContent='Save changes';});
+  if(msg)msg.textContent='Saved to your library. Only you can open or delete it.';
+  captureReportHtml();
+ }catch(e){
+  buttons.forEach(b=>{b.disabled=false;b.textContent=currentSavedId?'Save changes':'Save report';});
+  if(msg)msg.textContent='Save failed: '+e.message;
+  else alert('Save failed: '+e.message);
+ }
+};
 window.generate=()=>{
  if(!applied){alert('Click Apply selection first. Your exact ticks will be locked.');return;}
  const sel=selected.filter(s=>s.on);
@@ -116,14 +319,19 @@ window.generate=()=>{
  const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
  const qc=qcReport({company,assumptions:assump,values:aVals(),selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections});
  if(!qc.ok){
-  document.getElementById('report').innerHTML=`<div class="card"><h2>QC check failed, report not generated</h2>
+  currentSavedId=null;generatedSnapshot=null;
+  el('report').innerHTML=`<div class="card"><h2>QC check failed, report not generated</h2>
   <p>The pre-report QC agent found ${qc.failures.length} issue(s). Fix these first, a false report will not be shown.</p>
   <ul>${qc.failures.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">Fix: ${esc(f.fix)}</span></li>`).join('')}</ul>
   ${qc.warnings.length?`<h3>Analyst flags</h3><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul>`:''}</div>`;
-  document.getElementById('report').scrollIntoView({behavior:'smooth'});return;
+  lastReportHtml=el('report').innerHTML;el('report').scrollIntoView({behavior:'smooth'});return;
  }
  const qcFlags=qc.warnings.length?`<div class="card"><h2>QC analyst flags</h2><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul></div>`:'';
- document.getElementById('report').innerHTML=qcFlags+`<article class="report" contenteditable="true">
+ currentSavedId=null;
+ generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
+  rec:cloneJson(window._rec||recommend(company.sector,company.sic)),rating,price:company.price,target:v.target,
+  title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
+ el('report').innerHTML=qcFlags+`<article id="generatedReport" class="report" contenteditable="true">
  <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
  <h1>${esc(company.name)} (${company.ticker})</h1>
  <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>$${fmt(company.price)}</b></div>
@@ -171,7 +379,8 @@ window.generate=()=>{
  <h2>Appendix: sources, method, disclosures</h2>
  <p>Financials from SEC EDGAR XBRL filings. ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
  </article>
- <p id="controls"><button onclick="window.print()">Download or print PDF</button></p>`;
- document.getElementById('report').scrollIntoView({behavior:'smooth'});
+ ${reportControlsHtml()}`;
+ lastReportHtml=el('report').innerHTML;
+ el('report').scrollIntoView({behavior:'smooth'});
 };
 boot();

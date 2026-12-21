@@ -118,6 +118,56 @@ function valueCompanyShallow(c,a){
 export const fmt=(v,d=2)=>v==null||!isFinite(v)?'n/a':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 export const pct=v=>v==null||!isFinite(v)?'n/a':(v*100).toFixed(1)+'%';
 
+// Slider ranges for the assumption editor. Percent assumptions are stored as
+// decimals in the model and shown as percentages in the UI.
+export const ASSUMPTION_SLIDERS={
+ growth:{label:'Revenue growth',min:-0.05,max:0.3,step:0.001,format:'percent'},
+ ebitMargin:{label:'EBIT margin',min:-0.1,max:0.7,step:0.001,format:'percent'},
+ taxRate:{label:'Tax rate',min:0,max:0.4,step:0.001,format:'percent'},
+ capexPct:{label:'Capex / revenue',min:0,max:0.25,step:0.001,format:'percent'},
+ daPct:{label:'Depreciation / revenue',min:0,max:0.2,step:0.001,format:'percent'},
+ wcPct:{label:'Working capital intensity',min:0,max:0.1,step:0.001,format:'percent'},
+ wacc:{label:'WACC',min:0.04,max:0.18,step:0.001,format:'percent'},
+ costEquity:{label:'Cost of equity',min:0.04,max:0.2,step:0.001,format:'percent'},
+ terminalGrowth:{label:'Terminal growth',min:0,max:0.04,step:0.0005,format:'percent'},
+ exitMultiple:{label:'EV / EBITDA multiple',min:2,max:50,step:0.1,format:'multiple'},
+ peMultiple:{label:'P / E multiple',min:2,max:80,step:0.1,format:'multiple'},
+ pbMultiple:{label:'P / B multiple',min:0.2,max:25,step:0.1,format:'multiple'},
+ evSalesMultiple:{label:'EV / Sales multiple',min:0.2,max:20,step:0.1,format:'multiple'},
+ dividendPayout:{label:'Dividend payout',min:0,max:1,step:0.01,format:'percent'}};
+export function sliderRange(key,value){
+ const base=ASSUMPTION_SLIDERS[key]||{label:key,min:0,max:1,step:0.001,format:'number'};
+ const v=Number(value);
+ if(!isFinite(v))return{...base};
+ // Never hide the current evidence-based value outside the slider track.
+ return{...base,min:Math.min(base.min,v),max:Math.max(base.max,v)};
+}
+export function formatAssumption(key,value){
+ const cfg=ASSUMPTION_SLIDERS[key];
+ if(value==null||!isFinite(value))return'n/a';
+ if(cfg?.format==='percent')return pct(value);
+ if(cfg?.format==='multiple')return fmt(value,1)+'x';
+ return fmt(value,3);
+}
+// Live preview only. It never replaces the QC gate in qcReport(), which
+// still decides whether a report may be generated or saved.
+export function liveTargetPreview(company,values,selected,horizon=1){
+ const sel=(selected||[]).filter(s=>s.on!==false&&s.id!=='reverse');
+ const weightTotal=sel.reduce((sum,s)=>sum+(+s.weight||0),0);
+ if(!company||!values)return{ok:false,weightTotal,message:'Select a company to see the live target.'};
+ if(!sel.length)return{ok:false,weightTotal,message:'Tick at least one valuation model to see the live target.'};
+ if(Math.round(weightTotal)!==100)return{ok:false,weightTotal,message:`Weights total ${weightTotal}%. Set them to 100% and apply the selection for a live target.`};
+ try{
+  const v=valueCompany(company,values,sel,horizon);
+  if(!isFinite(v.target)||!isFinite(v.pv))return{ok:false,weightTotal,message:'Live target is not available with these assumptions. Check WACC, terminal growth and model inputs.'};
+  return{ok:true,weightTotal,horizon,target:v.target,pv:v.pv,totalReturn:v.totalReturn,annualised:v.annualised,
+   rating:v.rating,sanity:v.sanity,impliedGrowth:v.impliedGrowth,
+   message:v.sanity?'QC will block this report: model value is more than 40% from the market price. Reconcile the assumptions before generating.':''};
+ }catch(e){
+  return{ok:false,weightTotal,message:'Live target is not available with these assumptions. Check WACC, terminal growth and model inputs.'};
+ }
+}
+
 // Pre-report QC agent: deterministic checks run before any report is shown.
 // A failure blocks generation. A warning is an analyst flag that must be
 // visible, for example an assumption deliberately outside its historical range.
