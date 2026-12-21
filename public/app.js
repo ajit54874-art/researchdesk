@@ -108,7 +108,7 @@ window.generate=()=>{
  const bear=valueCompany(company,{...aVals(),growth:aVals().growth-0.03,ebitMargin:aVals().ebitMargin-0.02},sel,horizon);
  const bull=valueCompany(company,{...aVals(),growth:aVals().growth+0.03,ebitMargin:aVals().ebitMargin+0.02},sel,horizon);
  const title=audience==='sell'?'Sell-side equity research report':'Buy-side investment committee memo';
- const rating=audience==='buy'?'No published rating':(v.sanity?'Rating withheld, sanity check':v.rating+' (model implied)');
+ const rating=audience==='buy'?'No published rating':(v.sanity?'Rating withheld, sanity check':(v.rating||'Rating unavailable, price missing')+(v.rating?' (model implied)':''));
  report.innerHTML=`<article class="report" contenteditable="true">
  <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
  <h1>${esc(company.name)} (${company.ticker})</h1>
@@ -126,10 +126,30 @@ window.generate=()=>{
  ${sel.map(s=>`<tr><td>${s.id}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}</table>
  <p>Terminal value is ${pct(v.tvShare)} of enterprise value. Ratings use 12-month total return bands: Buy above 15%, Hold from -5% to 15%, Sell below -5%. Longer horizons show total and annualised return.</p>
  <h2>3. Estimates and financial summary</h2>
+ <h3>Historical financials, USD m</h3>
  <table><tr><th>USD m</th>${company.years.map(y=>`<th>${y}</th>`).join('')}</tr>
  <tr><td>Revenue</td>${company.revenue.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
  <tr><td>EBIT</td>${company.ebit.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
- <tr><td>Net income</td>${company.netIncome.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr></table>
+ <tr><td>Net income</td>${company.netIncome.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
+ <tr><td>EPS, USD</td>${(company.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
+ <h3>Forecast, USD m</h3>
+ <table><tr><th>Forecast year</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
+ <tr><td>Revenue</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.revenue,0)}</td>`).join('')}</tr>
+ <tr><td>EBIT</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.ebit,0)}</td>`).join('')}</tr>
+ <tr><td>Net income</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.netIncome,0)}</td>`).join('')}</tr>
+ <tr><td>Free cash flow to firm</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcff,0)}</td>`).join('')}</tr>
+ <tr><td>Free cash flow to equity</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcfe,0)}</td>`).join('')}</tr>
+ <tr><td>EPS, USD</td>${v.rows.slice(0,5).map(r=>`<td>${company.shares?fmt(r.netIncome/company.shares):'n/a'}</td>`).join('')}</tr></table>
+ <h3>Key ratios</h3>
+ <table><tr><th>Ratio</th><th>Latest actual</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
+ <tr><td>Revenue growth</td><td>${pct(company.revenue.at(-1)/company.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/company.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
+ <tr><td>EBIT margin</td><td>${pct(company.ebit.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].ebit/v.rows[0].revenue)}</td><td>${pct(v.rows[2].ebit/v.rows[2].revenue)}</td><td>${pct(v.rows[4].ebit/v.rows[4].revenue)}</td></tr>
+ <tr><td>Net margin</td><td>${pct(company.netIncome.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].netIncome/v.rows[0].revenue)}</td><td>${pct(v.rows[2].netIncome/v.rows[2].revenue)}</td><td>${pct(v.rows[4].netIncome/v.rows[4].revenue)}</td></tr>
+ <tr><td>P/E at current price</td><td>${company.eps?.at(-1)?fmt(company.price/company.eps.at(-1),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[0].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[2].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[4].netIncome/company.shares),1):'n/a'}</td></tr>
+ <tr><td>FCF yield</td><td>n/a</td><td>${company.shares&&company.price?fmt(v.rows[0].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[2].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[4].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td></tr>
+ <tr><td>ROE</td><td>${pct(company.roe)}</td><td colspan="3">See assumptions, equity rolls with retained earnings in full model</td></tr>
+ <tr><td>Net debt, USD m</td><td>${fmt(company.netDebt,0)}</td><td colspan="3">Backend sourced from filing, cash and debt in appendix sources</td></tr></table>
+ <p class="small">Forecasts are model estimates from the assumptions above, not company guidance or consensus. Ratios use current price where shown.</p>
  <h2>4. Risks</h2>
  <p>Key risks are growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, and filing restatements. Break triggers: revenue growth or EBIT margin outside the historical range shown in assumptions, or net debt rising while free cash flow falls.</p>
  ${audience==='buy'?`<h2>Conclusion</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
