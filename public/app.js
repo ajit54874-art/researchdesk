@@ -1,4 +1,4 @@
-import{MODELS,recommend,deriveAssumptions,valueCompany,prepareReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
+import{MODELS,recommend,deriveAssumptions,applyHorizonAssumptions,horizonProfile,valueCompany,prepareReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 const el=id=>document.getElementById(id);
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
@@ -179,7 +179,7 @@ window.pick=async(cik,ticker,name)=>{
  if(resultsEl)resultsEl.innerHTML='';
  if(workEl)workEl.innerHTML='<p>Loading SEC EDGAR filings...</p>';
  company=await api(`/api/company?cik=${cik}&ticker=${ticker}`);
- assump=deriveAssumptions(company);manualAssumptions=new Set();
+ assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;
  currentSavedId=null;generatedSnapshot=null;lastReportHtml='';
  const rec=recommend(company.sector,company.sic);
@@ -213,13 +213,14 @@ function renderWork(rec){
  <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
  <div class="card"><h2>3. Assumptions, evidence based</h2>
- <p class="small">Agent-selected assumptions are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it is used exactly as entered and QC can block the report if it fails. Reset returns to agent assumptions.</p>
+ <p class="small">Agent assumptions adjust automatically to the selected timeframe: 1 year uses recent growth, margin and current multiples, while 5 to 10 years fade growth toward terminal growth, mean-revert margin, move capex toward depreciation, normalise multiples, keep WACC stable and widen the scenario band at lower confidence. They are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it stays exactly as entered when the timeframe changes, and QC can block the report if it fails. Reset returns to agent assumptions for the selected timeframe.</p>
+ <p id="horizonBasis" class="small"><b>${esc(horizonProfile(horizon).label)} basis:</b> ${esc(horizonProfile(horizon).basis)} ${esc(horizonProfile(horizon).confidenceNote)}</p>
  <p><button class="secondary" onclick="resetAgentAssumptions()">Reset to agent assumptions</button> <span id="manualMsg" class="small"></span></p>
  <div id="livePreview" class="live-preview" aria-live="polite"></div>
  ${Object.entries(assump).map(([k,a])=>{const cfg=sliderRange(k,a.value);return`<div class="assumption">
   <div class="assumption-head"><label for="slider-${k}"><b>${esc(cfg.label)}</b></label>
   <span id="assumpVal-${k}" class="assumption-value">${formatAssumption(k,a.value)}</span></div>
-  <p class="small">${esc(a.evidence)} Confidence: ${a.confidence}.</p>
+  <p class="small" id="assumpEvidence-${k}">${esc(a.evidence)} Confidence: ${a.confidence}.</p>
   <div class="slider-row">
    <input id="slider-${k}" class="slider" type="range" min="${cfg.min}" max="${cfg.max}" step="${cfg.step}" value="${a.value}"
     oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} slider">
@@ -249,7 +250,25 @@ function updateLiveTarget(){
  <div><span class="small">12-month rating check</span><b>${preview.sanity?(manualAssumptions.size?'QC blocked':'Rating withheld'):esc(preview.rating||'Check price')}</b></div>
  ${preview.message?`<p class="warn">${esc(preview.message)}</p>`:'<p class="small">Preview only. Generate the report to run full QC and save it.</p>'}`;
 }
-window.setHorizon=v=>{horizon=+v;const label=el('hlab');if(label)label.textContent=horizon+' year';updateLiveTarget();};
+window.setHorizon=v=>{
+ horizon=+v;const label=el('hlab');if(label)label.textContent=horizon+' year';
+ if(company&&assump){
+  // Agent assumptions move to the new timeframe basis live. Analyst-set
+  // values are preserved exactly; only their evidence and agent autoValue
+  // update, so returning to the agent value clears the manual flag.
+  assump=applyHorizonAssumptions(company,assump,[...manualAssumptions],horizon);
+  const hp=horizonProfile(horizon),basisEl=el('horizonBasis');
+  if(basisEl)basisEl.innerHTML=`<b>${esc(hp.label)} basis:</b> ${esc(hp.basis)} ${esc(hp.confidenceNote)}`;
+  for(const k in assump){
+   const a=assump[k],slider=el('slider-'+k),input=el('assump-'+k),valLabel=el('assumpVal-'+k),ev=el('assumpEvidence-'+k);
+   if(slider){const cfg=sliderRange(k,a.value);slider.min=cfg.min;slider.max=cfg.max;slider.value=a.value;}
+   if(input)input.value=a.value;
+   if(valLabel)valLabel.textContent=formatAssumption(k,a.value);
+   if(ev)ev.textContent=a.evidence+' Confidence: '+a.confidence+'.';
+  }
+ }
+ updateLiveTarget();
+};
 window.setAssump=(k,v)=>{
  if(String(v).trim()==='')return;
  const value=Number(v);if(!assump?.[k]||!isFinite(value))return;
@@ -264,7 +283,7 @@ window.setAssump=(k,v)=>{
 };
 window.resetAgentAssumptions=(regenerate=false)=>{
  if(!company)return;
- assump=deriveAssumptions(company);manualAssumptions=new Set();
+ assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;
  renderWork(window._rec||recommend(company.sector,company.sic));
  if(regenerate&&applied)generate();
@@ -360,7 +379,7 @@ window.generate=()=>{
  :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is $${fmt(v.pv)} a share against a price of $${fmt(company.price)}.</p>`);
  currentSavedId=null;
  generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
-  manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),
+  manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),horizonProfile:cloneJson(prepared.horizonProfile),scenarioDeltas:cloneJson(prepared.scenarioDeltas),
   rec:cloneJson(window._rec||recommend(company.sector,company.sic)),rating,price:company.price,target:v.target,
   title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
  el('report').innerHTML=qcFlags+`<article id="generatedReport" class="report" contenteditable="true">
@@ -379,6 +398,7 @@ window.generate=()=>{
  <table><tr><th>Model</th><th>Value a share, USD</th><th>Weight</th></tr>
  ${sel.map(s=>`<tr><td>${s.id}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}</table>
  <p>Terminal value is ${pct(v.tvShare)} of enterprise value. Ratings use 12-month total return bands: Buy above 15%, Hold from -5% to 15%, Sell below -5%. Longer horizons show total and annualised return.</p>
+ <p><b>Timeframe basis (${horizon} year):</b> ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)} Bear and bull cases use growth ${pct(prepared.scenarioDeltas.growthDelta)} and margin ${pct(prepared.scenarioDeltas.marginDelta)} either side of base, a band that widens with the horizon. Assumption evidence in the workspace shows the horizon basis for each input.</p>
  ${reconciliationHtml}
  <h2>3. Estimates and financial summary</h2>
  <h3>Historical financials, USD m</h3>
