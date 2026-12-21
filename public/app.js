@@ -19,9 +19,9 @@ function loginView(){
  <input id="pw2" type="password" placeholder="Password, 8+ characters"><input id="owner" placeholder="Owner setup code, first account only">
  <button onclick="signup()">Create account</button></div>`;
 }
-window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:email.value,password:pw.value})});
+window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('pw').value})});
  token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){msg.textContent=e.message;}};
-window.signup=async()=>{try{const d=await api('/api/auth/signup',{method:'POST',body:JSON.stringify({name:name.value,email:email2.value,password:pw2.value,ownerCode:owner.value})});
+window.signup=async()=>{try{const d=await api('/api/auth/signup',{method:'POST',body:JSON.stringify({name:document.getElementById('name').value,email:document.getElementById('email2').value,password:document.getElementById('pw2').value,ownerCode:document.getElementById('owner').value})});
  alert(d.message);}catch(e){alert(e.message);}};
 window.showUsers=async()=>{const users=await api('/api/users');
  app.innerHTML=`<div class="card"><h1>Users</h1><p class="small">Pending badge in the header is the notification. Email notification needs an email service.</p>
