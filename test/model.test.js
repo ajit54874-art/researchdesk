@@ -201,7 +201,7 @@ test('assumptions adjust by timeframe: fade, mean revert, normalise, WACC stable
  assert.ok(a1.peMultiple.value>a5.peMultiple.value&&a5.peMultiple.value>a10.peMultiple.value);
  assert.ok(a1.exitMultiple.value>a10.exitMultiple.value);
  // WACC and cost of equity deliberately stable at every horizon.
- for(const a of [a1,a5,a10]){assert.equal(a.wacc.value,0.09);assert.equal(a.costEquity.value,0.10);}
+ for(const a of [a1,a5,a10]){assert.equal(a.wacc.value,a1.wacc.value);assert.equal(a.costEquity.value,a1.costEquity.value);assert.notEqual(a.wacc.value,0.09,'WACC must be company-specific, not the old fixed 9%');}
  // Confidence falls with horizon, horizon basis is in the evidence.
  assert.equal(a1.growth.confidence,'Medium');
  assert.equal(a10.growth.confidence,'Low');
@@ -252,4 +252,58 @@ test('prepared report scenario band widens and basis is documented by horizon',(
  }
  assert.ok(bands[1]<bands[5]&&bands[5]<bands[10],
   `relative scenario band should widen: ${JSON.stringify(bands)}`);
+});
+
+import{companyFactorProfile}from'../public/model.js';
+test('same industry companies get company-specific assumptions with factor tables',()=>{
+ const base={sector:'Prepackaged Software',sic:'7372',priceSource:'Yahoo Finance delayed quote',
+  years:[2021,2022,2023,2024,2025],shares:1000,minorities:0};
+ // Same SIC, opposite evidence: fast accelerating, expanding, cash-backed,
+ // net cash, high ROE versus slow decelerating, leveraged, weak conversion.
+ const fast={...base,name:'FAST SOFTWARE',ticker:'FAST',price:120,
+  revenue:[10000,12500,16000,21000,28000],ebit:[1500,2200,3400,5200,7700],
+  netIncome:[1100,1700,2700,4200,6300],da:[300,350,420,520,650],
+  capex:[500,800,1300,2200,3600],cfo:[1800,2600,3900,5800,8600],
+  eps:[1.1,1.7,2.7,4.2,6.3],cash:9000,debt:1000,netDebt:-8000,equity:18000,roe:0.35,
+  taxExpense:[300,450,700,1100,1600],pretaxIncome:[1400,2150,3400,5300,7900],
+  dividends:[0,0,100,300,600],currentAssets:[6000,7500,9500,12500,16500],
+  currentLiabilities:[3000,3600,4400,5600,7200]};
+ const slow={...base,name:'SLOW SOFTWARE',ticker:'SLOW',price:45,
+  revenue:[30000,32500,34500,35800,36600],ebit:[6000,6100,5900,5600,5200],
+  netIncome:[4200,4200,4000,3700,3300],da:[900,950,1000,1050,1100],
+  capex:[1200,1150,1100,1050,1000],cfo:[4300,4250,4100,3900,3600],
+  eps:[4.2,4.2,4.0,3.7,3.3],cash:1500,debt:26000,netDebt:24500,equity:14000,roe:0.12,
+  interest:[900,1000,1100,1200,1300],
+  taxExpense:[1100,1150,1050,950,850],pretaxIncome:[5300,5350,5050,4650,4150],
+  dividends:[1800,1900,2000,2000,2000],currentAssets:[8000,8200,8400,8500,8600],
+  currentLiabilities:[6500,6800,7100,7400,7700]};
+ const aFast=deriveAssumptions(fast,1),aSlow=deriveAssumptions(slow,1);
+ for(const k of ['growth','ebitMargin','wacc','costEquity','peMultiple','exitMultiple','capexPct','terminalGrowth','dividendPayout']){
+  assert.notEqual(aFast[k].value,aSlow[k].value,
+   `${k} must differ for same-industry companies with different evidence: ${aFast[k].value} vs ${aSlow[k].value}`);
+ }
+ assert.ok(aFast.growth.value>aSlow.growth.value+0.05);
+ assert.ok(aFast.ebitMargin.value>aSlow.ebitMargin.value);
+ assert.ok(aFast.wacc.value<aSlow.wacc.value,'net-cash quality compounder should have lower WACC than leveraged slow grower');
+ assert.ok(aFast.peMultiple.value>aSlow.peMultiple.value);
+ // Factor table per assumption, with the required drivers named.
+ for(const a of [aFast,aSlow])for(const k of Object.keys(a)){
+  assert.ok(Array.isArray(a[k].factors)&&a[k].factors.length>=1,k+' needs a factor table');
+  for(const f of a[k].factors){assert.ok(f.factor&&f.observation&&f.effect);}
+ }
+ const growthFactors=aFast.growth.factors.map(f=>f.factor).join(' ');
+ for(const word of ['Acceleration','Expansion capex','FCF conversion','Size','Leverage'])
+  assert.match(growthFactors,new RegExp(word));
+ assert.match(aFast.wacc.evidence,/beta proxy/i);
+ assert.match(aFast.wacc.factors[0].observation,/Not a market beta/);
+ assert.match(aSlow.wacc.factors.map(f=>f.observation).join(' '),/Net debt\/EBITDA/);
+ // Profile itself is company-specific.
+ const pFast=companyFactorProfile(fast),pSlow=companyFactorProfile(slow);
+ assert.ok(pFast.acceleration>pSlow.acceleration);
+ assert.ok(pFast.fcfConversion>pSlow.fcfConversion);
+ assert.ok(pFast.leverage<pSlow.leverage);
+ assert.ok(pFast.beta<pSlow.beta);
+ // Horizon still adjusts each company on its own basis.
+ assert.ok(deriveAssumptions(fast,10).growth.value<aFast.growth.value);
+ assert.ok(deriveAssumptions(slow,10).growth.value<aSlow.growth.value);
 });
