@@ -218,7 +218,7 @@ function buildSlides(d){
   ['Free cash flow to firm',...fc.map(r=>num(r.fcff))],
   ['Free cash flow to equity',...fc.map(r=>num(r.fcfe))],
   ['EPS, USD',...fc.map(r=>c.shares?num(r.netIncome/c.shares,2):'n/a')]];
- const histRows=[['Historical, USD m',...(c.years||[]).map(String)],
+ const histRows=[[`Historical, ${c.currency||'USD'} m`,...(c.years||[]).map(String)],
   ['Revenue',...c.revenue.map(x=>num(x))],
   ['EBIT',...c.ebit.map(x=>num(x))],
   ['Net income',...c.netIncome.map(x=>num(x))]];
@@ -272,6 +272,9 @@ function buildSlides(d){
     `Price source: ${c.priceSource||'n/a'}. Price is not from EDGAR.`,
     'Arithmetic is deterministic code. AI does not calculate figures.',
     'Consensus is not shown because no licensed consensus feed is connected.',
+    ...(c.dataQuality?.derived?.length?['Derived figures (from reported filing components): '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${d.field} = ${d.formula}`).join('; ')+'.']:[]),
+    ...(c.dataQuality?.predecessor?[c.dataQuality.predecessor.note]:[]),
+    ...(c.dataQuality?.missing?.length?['Not reported or calculable from filings: '+c.dataQuality.missing.join(', ')+'.']:[]),
     ...(d.reconciliation?.adjustments?.length?[`Agent assumptions were reconciled inside evidence ranges before generation (${d.reconciliation.adjustments.length} adjustment(s), detailed in the written report).`]
       :['Agent assumptions passed the sanity check without adjustment, or analyst-set values were used exactly as entered.'])],13.5)]),
   rect(8.55,1.4,4.15,5.25,LIGHT2,{round:true,lineColor:'D9E0EA'}),

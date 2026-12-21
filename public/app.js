@@ -203,11 +203,16 @@ function aVals(){const o={};for(const k in assump)o[k]=assump[k].value;return o;
 function renderWork(rec){
  ensureWorkShell();
  for(const k in assump)if(assump[k].autoValue==null)assump[k].autoValue=assump[k].value;
- const fin=(label,arr,key)=>`<tr><td>${label}</td>${arr.map((v,i)=>`<td class="num" onclick="sourcePop('${key}',${i})">${fmt(v,0)}</td>`).join('')}</tr>`;
+ const fin=(label,arr,key)=>`<tr><td>${label}</td>${arr.map((v,i)=>`<td class="num" onclick="sourcePop('${key}',${i})">${fmt(v,0)}${company.derived?.[key]?.[i]?' <span title="Derived from reported filing components, tap for formula">†</span>':''}</td>`).join('')}</tr>`;
+ const dq=company.dataQuality||{};
+ const dqNote=[dq.predecessor?esc(dq.predecessor.note):'',
+  dq.derived?.length?'† Derived from reported filing components, tap the figure for the formula.':'',
+  dq.missing?.length?`Still not reported or calculable from filings: ${dq.missing.join(', ')}.`:''].filter(Boolean).join(' ');
  el('work').innerHTML=`
  <h2>${esc(company.name)} (${company.ticker})</h2>
- <p class="small">${esc(company.sector)} | Price $${fmt(company.price)} (${esc(company.priceSource)}) | USD million unless per share. Tap any number for its SEC source.</p>
- <table><tr><th>USD m</th>${company.years.map(y=>`<th>${y}</th>`).join('')}</tr>
+ <p class="small">${esc(company.sector)} | Price $${fmt(company.price)} (${esc(company.priceSource)}) | ${esc(company.currency||'USD')} million unless per share. Tap any number for its SEC source.</p>
+ ${dqNote?`<p class="small">${dqNote}</p>`:''}
+ <table><tr><th>${esc(company.currency||'USD')} m</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${fin('Revenue',company.revenue,'revenue')}${fin('EBIT',company.ebit,'ebit')}${fin('Net income',company.netIncome,'netIncome')}
  ${fin('Depreciation',company.da,'da')}${fin('Capex',company.capex,'capex')}</table>
  <div class="card"><h2>2. Valuation models and target timeline</h2>
@@ -312,11 +317,16 @@ window.applySelection=()=>{
 window.replaceRecommended=()=>{const rec=window._rec;const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
  selected.find(s=>s.on).weight+=100-w*rec.ids.length;applied=false;renderWork(rec);};
-window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i]||company.sources[key]?.at(-1);
+window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i];
  popup.classList.remove('hidden');
- popup.innerHTML=s?`<b>Source</b><p>XBRL tag: ${esc(s.tag)}<br>Form ${esc(s.form)}, filed ${esc(s.filed)}, period end ${esc(s.end)}<br>Accession ${esc(s.accession)}</p>
+ if(!s){popup.innerHTML=`<b>Source</b><p>Not reported in filings and not calculable from reported components for this period.</p>
+ <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`;return;}
+ const comp=s.components?.length?`<p>Components:<br>${s.components.map(c=>`${esc(c.tag)} (${esc(c.form)}, filed ${esc(c.filed)}, period end ${esc(c.end)})`).join('<br>')}</p>`:'';
+ popup.innerHTML=`<b>Source: ${s.derived?'Derived':'Reported'}</b>
+ <p>${s.derived?`Formula: ${esc(s.formula||'calculated from reported components')}<br>`:''}XBRL tag: ${esc(s.tag)}<br>Form ${esc(s.form)}, filed ${esc(s.filed)}, period ${s.start?esc(s.start)+' to ':''}${esc(s.end)}<br>Accession ${esc(s.accession)}</p>
+ ${comp}
  <p><a href="${s.url}" target="_blank" rel="noopener">Open company report in new window</a></p>
- <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`:'Source not reported in filing.';};
+ <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`;};
 const cloneJson=v=>JSON.parse(JSON.stringify(v));
 // Print only the report: open a standalone window containing just the
 // report article. Printing the app page hid the report with its workspace
@@ -450,11 +460,11 @@ window.generate=()=>{
  <table><tr><th>Assumption</th><th>Value used</th><th>Company factors</th></tr>
  ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')}</td></tr>`).join('')}</table>
  <h2>3. Estimates and financial summary</h2>
- <h3>Historical financials, USD m</h3>
- <table><tr><th>USD m</th>${company.years.map(y=>`<th>${y}</th>`).join('')}</tr>
- <tr><td>Revenue</td>${company.revenue.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
- <tr><td>EBIT</td>${company.ebit.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
- <tr><td>Net income</td>${company.netIncome.map(x=>`<td>${fmt(x,0)}</td>`).join('')}</tr>
+ <h3>Historical financials, ${esc(company.currency||'USD')} m</h3>
+ <table><tr><th>${esc(company.currency||'USD')} m</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ <tr><td>Revenue</td>${company.revenue.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.revenue?.[i]?' †':''}</td>`).join('')}</tr>
+ <tr><td>EBIT</td>${company.ebit.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.ebit?.[i]?' †':''}</td>`).join('')}</tr>
+ <tr><td>Net income</td>${company.netIncome.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.netIncome?.[i]?' †':''}</td>`).join('')}</tr>
  <tr><td>EPS, USD</td>${(company.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
  <h3>Forecast, USD m</h3>
  <table><tr><th>Forecast year</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
@@ -479,7 +489,7 @@ window.generate=()=>{
  <p>Key risks are growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, and filing restatements. Break triggers: revenue growth or EBIT margin outside the historical range shown in assumptions, or net debt rising while free cash flow falls.</p>
  ${audience==='buy'?`<h2>6. Conclusion for the investment committee</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
  <h2>Appendix: sources, method, disclosures</h2>
- <p>Financials from SEC EDGAR XBRL filings. ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
+ <p>Financials from SEC EDGAR XBRL filings.${company.dataQuality?.predecessor?' '+esc(company.dataQuality.predecessor.note):''}${company.dataQuality?.derived?.length?' Figures marked † are derived from reported filing components: '+[...new Map(company.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${company.dataQuality?.missing?.length?' Not reported or calculable from filings: '+esc(company.dataQuality.missing.join(', '))+'.':''} ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
  </article>
  ${reportControlsHtml()}`;
  lastReportHtml=el('report').innerHTML;
