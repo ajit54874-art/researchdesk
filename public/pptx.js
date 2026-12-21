@@ -42,6 +42,7 @@ export function zipStore(files){
 
 // ---------- Drawing primitives ----------
 let shapeId=1;
+const xfrmP=(x,y,w,h)=>`<p:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></p:xfrm>`;
 const xfrm=(x,y,w,h)=>`<a:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></a:xfrm>`;
 function run(text,{size=14,bold=false,color=NAVY,italic=false}={}){
  return`<a:r><a:rPr lang="en-GB" sz="${Math.round(size*100)}"${bold?' b="1"':''}${italic?' i="1"':''}><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(text)}</a:t></a:r>`;
@@ -50,7 +51,7 @@ function para(text,opt={}){
  const{size=14,bold=false,color=NAVY,align='l',spaceAfter=6,bullet=false,italic=false,line=110}=opt;
  const bulletXml=bullet?`<a:buClr><a:srgbClr val="${TEAL}"/></a:buClr><a:buFont typeface="Calibri"/><a:buChar char="\u2022"/>`:'<a:buNone/>';
  const parts=Array.isArray(text)?text:[{text,size,bold,color,italic}];
- return`<a:p><a:pPr algn="${align}" spcAft="${spaceAfter*100}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${line*1000}"/></a:lnSpc>${bulletXml}</a:pPr>${parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color,italic:p.italic??italic})).join('')}</a:p>`;
+ return`<a:p><a:pPr algn="${align}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${line*1000}"/></a:lnSpc><a:spcAft><a:spcPts val="${spaceAfter*100}"/></a:spcAft>${bulletXml}</a:pPr>${parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color,italic:p.italic??italic})).join('')}</a:p>`;
 }
 function textBox(x,y,w,h,paras,{anchor='t',fill=null,lineColor=null}={}){
  const id=shapeId++;
@@ -60,7 +61,7 @@ function textBox(x,y,w,h,paras,{anchor='t',fill=null,lineColor=null}={}){
 }
 function rect(x,y,w,h,fill,{round=false,lineColor=null}={}){
  const id=shapeId++;
- return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="${round?'roundRect':'rect'}">${round?'<a:avLst><a:gd name="adj" fmla="val 7000"/></a:avLst>':'<a:avLst/>'}</a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${lineColor?`<a:ln><a:solidFill><a:srgbClr val="${lineColor}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr></p:sp>`;
+ return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="${round?'roundRect':'rect'}">${round?'<a:avLst><a:gd name="adj" fmla="val 7000"/></a:avLst>':'<a:avLst/>'}</a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${lineColor?`<a:ln><a:solidFill><a:srgbClr val="${lineColor}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>`;
 }
 function table(x,y,w,rows,colWidths,{headerFill=NAVY,fontSize=11.5,rowH=0.34,aligns=null}={}){
  const id=shapeId++,total=colWidths.reduce((a,b)=>a+b,0);
@@ -69,11 +70,11 @@ function table(x,y,w,rows,colWidths,{headerFill=NAVY,fontSize=11.5,rowH=0.34,ali
   const cells=row.map((cell,ci)=>{
    const isHeader=ri===0,fill=isHeader?headerFill:(ri%2?LIGHT2:WHITE);
    const align=aligns?.[ci]||(ci===0?'l':'r');
-   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:NAVY,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB></a:tcPr></a:tc>`;
+   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:NAVY,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
   }).join('');
   return`<a:tr h="${Math.round(rowH*EMU)}">${cells}</a:tr>`;
  }).join('');
- return`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${xfrm(x,y,w,rowH*rows.length)}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${cols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+ return`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${xfrmP(x,y,w,rowH*rows.length)}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>${cols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
 function headerFooter(title,page,company,audience){
  return[
@@ -297,7 +298,8 @@ const REL={
  slideMaster:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster',
  theme:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme',
  coreProps:'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties',
- extProps:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties'};
+ extProps:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties',
+ tableStyles:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles'};
 function themeXml(){
  const fills=['<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>','<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="50000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>','<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'];
  return XML_HEAD+`<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="ResearchDesk"><a:themeElements>
@@ -329,6 +331,7 @@ export function buildReportPptx(data){
  <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
  <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
  <Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+ <Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>
  ${slides.map((_,i)=>`<Override PartName="/ppt/slides/slide${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('')}
  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
@@ -345,12 +348,13 @@ export function buildReportPptx(data){
   {name:'docProps/app.xml',data:appProps},
   {name:'ppt/presentation.xml',data:presentation},
   {name:'ppt/_rels/presentation.xml.rels',data:relsXml([{type:REL.slideMaster,target:'slideMasters/slideMaster1.xml'},
-   ...slides.map((_,i)=>({type:REL.slide,target:`slides/slide${i+1}.xml`})),{type:REL.theme,target:'theme/theme1.xml'}])},
+   ...slides.map((_,i)=>({type:REL.slide,target:`slides/slide${i+1}.xml`})),{type:REL.theme,target:'theme/theme1.xml'},{type:REL.tableStyles,target:'tableStyles.xml'}])},
   {name:'ppt/slideMasters/slideMaster1.xml',data:masterXml()},
   {name:'ppt/slideMasters/_rels/slideMaster1.xml.rels',data:relsXml([{type:REL.slideLayout,target:'../slideLayouts/slideLayout1.xml'},{type:REL.theme,target:'../theme/theme1.xml'}])},
   {name:'ppt/slideLayouts/slideLayout1.xml',data:layoutXml()},
   {name:'ppt/slideLayouts/_rels/slideLayout1.xml.rels',data:relsXml([{type:REL.slideMaster,target:'../slideMasters/slideMaster1.xml'}])},
   {name:'ppt/theme/theme1.xml',data:themeXml()},
+  {name:'ppt/tableStyles.xml',data:XML_HEAD+'<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'},
   ...slides.flatMap((s,i)=>[
    {name:`ppt/slides/slide${i+1}.xml`,data:slideXml(s)},
    {name:`ppt/slides/_rels/slide${i+1}.xml.rels`,data:relsXml([{type:REL.slideLayout,target:'../slideLayouts/slideLayout1.xml'}])}])];
