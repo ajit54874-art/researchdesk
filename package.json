@@ -1,0 +1,1 @@
+{"devDependencies":{"wrangler":"^4.0.0"},"name":"researchdesk","private":true,"scripts":{"deploy":"npx wrangler pages deploy public","dev":"npx wrangler pages dev public --d1 DB=researchdesk","test":"node --test test/model.test.js"},"type":"module"}
