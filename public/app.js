@@ -1,5 +1,6 @@
 import{MODELS,recommend,deriveAssumptions,applyHorizonAssumptions,horizonProfile,valueCompany,prepareReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
 import{downloadReportPptx}from'./pptx.js';
+import{openPrintWindow}from'./print.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 const el=id=>document.getElementById(id);
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
@@ -144,7 +145,7 @@ window.openSavedReport=async(id)=>{
    <button class="secondary" onclick="showLibrary()">Back to saved reports</button>
    ${generatedSnapshot?.company?'<button class="secondary" onclick="restoreSavedInputs()">Restore inputs</button>':''}
    <button data-save-report onclick="saveReport()">Save changes</button>
-   <button class="secondary" onclick="window.print()">Download or print PDF</button>
+   <button class="secondary" onclick="printReport()">Download or print PDF</button>
    <button class="secondary" onclick="downloadPptx()">Download PPT</button>
    <button class="secondary" onclick="deleteSavedReport('${r.id}')">Delete</button>
   </div><p id="saveMsg" class="small"></p></div>
@@ -317,10 +318,20 @@ window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i]||company.sources[ke
  <p><a href="${s.url}" target="_blank" rel="noopener">Open company report in new window</a></p>
  <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`:'Source not reported in filing.';};
 const cloneJson=v=>JSON.parse(JSON.stringify(v));
+// Print only the report: open a standalone window containing just the
+// report article. Printing the app page hid the report with its workspace
+// ancestors and produced a blank PDF. If the popup is blocked, fall back
+// to printing this page, where the @media print CSS isolates the article.
+window.printReport=()=>{
+ const article=el('generatedReport')||document.querySelector('#report article.report')||document.querySelector('article.report');
+ if(!article){alert('Generate a report first, then download the PDF.');return;}
+ const title=article.querySelector('h1')?.textContent?.trim()||generatedSnapshot?.title||'ResearchDesk report';
+ if(!openPrintWindow(article,title))window.print();
+};
 function reportControlsHtml(){
  return`<div id="controls" class="actions no-print">
  <button data-save-report onclick="saveReport()">${currentSavedId?'Save changes':'Save report'}</button>
- <button class="secondary" onclick="window.print()">Download or print PDF</button>
+ <button class="secondary" onclick="printReport()">Download or print PDF</button>
  <button class="secondary" onclick="downloadPptx()">Download PPT</button>
  <button class="secondary" onclick="showLibrary()">My saved reports</button>
  </div><p id="saveMsg" class="small no-print"></p>`;
