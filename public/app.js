@@ -1,4 +1,4 @@
-import{MODELS,recommend,deriveAssumptions,valueCompany,fmt,pct}from'/model.js';
+import{MODELS,recommend,deriveAssumptions,valueCompany,qcReport,fmt,pct}from'/model.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
@@ -112,7 +112,18 @@ window.generate=()=>{
  const bull=valueCompany(company,{...aVals(),growth:aVals().growth+0.03,ebitMargin:aVals().ebitMargin+0.02},sel,horizon);
  const title=audience==='sell'?'Sell-side equity research report':'Buy-side investment committee memo';
  const rating=audience==='buy'?'No published rating':(v.sanity?'Rating withheld, sanity check':(v.rating||'Rating unavailable, price missing')+(v.rating?' (model implied)':''));
- document.getElementById('report').innerHTML=`<article class="report" contenteditable="true">
+ const cover={rating,price:fmt(company.price),target:fmt(v.target),totalReturn:pct(v.totalReturn),annualised:pct(v.annualised)};
+ const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
+ const qc=qcReport({company,assumptions:assump,values:aVals(),selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections});
+ if(!qc.ok){
+  document.getElementById('report').innerHTML=`<div class="card"><h2>QC check failed, report not generated</h2>
+  <p>The pre-report QC agent found ${qc.failures.length} issue(s). Fix these first, a false report will not be shown.</p>
+  <ul>${qc.failures.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">Fix: ${esc(f.fix)}</span></li>`).join('')}</ul>
+  ${qc.warnings.length?`<h3>Analyst flags</h3><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul>`:''}</div>`;
+  document.getElementById('report').scrollIntoView({behavior:'smooth'});return;
+ }
+ const qcFlags=qc.warnings.length?`<div class="card"><h2>QC analyst flags</h2><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul></div>`:'';
+ document.getElementById('report').innerHTML=qcFlags+`<article class="report" contenteditable="true">
  <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
  <h1>${esc(company.name)} (${company.ticker})</h1>
  <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>$${fmt(company.price)}</b></div>

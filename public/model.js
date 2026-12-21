@@ -39,13 +39,13 @@ export function deriveAssumptions(h){
  const ownEvSales=mcap&&rev.length?clamp((mcap+(h.netDebt||0))/rev[n-1]*0.9,0.5,15):3;
  const ownPb=mcap&&h.equity>0?clamp(mcap/h.equity*0.9,0.5,20):2;
  const capexRatios=(h.capex||[]).map((v,i)=>h.revenue[i]?v/h.revenue[i]:null).filter(v=>v!=null).sort((a,b)=>a-b);const capexPct=capexRatios.length?clamp(capexRatios[Math.floor(capexRatios.length/2)],0.005,0.25):0.04;
- const daPct=h.da?.length&&rev.length?clamp(h.da[h.da.length-1]/rev[n-1],0.005,0.2):0.03;
+ const daRatios=(h.da||[]).map((v,i)=>h.revenue[i]?v/h.revenue[i]:null).filter(v=>v!=null);const daPct=daRatios.length?clamp(daRatios.at(-1),0.005,0.2):0.03;
  return{
   growth:{value:+growth.toFixed(4),evidence:`Revenue CAGR ${(cagr*100).toFixed(1)}% over ${n} years, recent 2y ${(recent*100).toFixed(1)}%. Base blends both and fades to terminal growth.`,confidence:n>=5?'Medium':'Low',range:[Math.min(...rev.map((v,i)=>i?v/rev[i-1]-1:0).slice(1)),Math.max(...rev.map((v,i)=>i?v/rev[i-1]-1:0).slice(1))]},
   ebitMargin:{value:+margin.toFixed(4),evidence:`Recency weighted EBIT margin over ${margins.length} years, latest year weighted most, so old low margin years do not drag a structurally improved business. Range ${margins.length?(Math.min(...margins)*100).toFixed(1):'n/a'}% to ${margins.length?(Math.max(...margins)*100).toFixed(1):'n/a'}%.`,confidence:margins.length>=5?'Medium':'Low',range:margins.length?[Math.min(...margins),Math.max(...margins)]:null},
   taxRate:{value:tax,evidence:'Latest effective rate where reported, otherwise US statutory starting point. Analyst to confirm.',confidence:'Low'},
-  capexPct:{value:+capexPct.toFixed(4),evidence:'Median capex to revenue over reported years, fading to steady state near depreciation. A one year investment spike is not held forever.',confidence:'Medium'},
-  daPct:{value:+daPct.toFixed(4),evidence:'Latest depreciation and amortisation to revenue.',confidence:'Medium'},
+  capexPct:{value:+capexPct.toFixed(4),evidence:'Median capex to revenue over reported years, fading to steady state near depreciation. A one year investment spike is not held forever.',confidence:'Medium',range:capexRatios.length?[Math.min(...capexRatios),Math.max(...capexRatios)]:null},
+  daPct:{value:+daPct.toFixed(4),evidence:'Latest depreciation and amortisation to revenue.',confidence:'Medium',range:daRatios.length?[Math.min(...daRatios),Math.max(...daRatios)]:null},
   wcPct:{value:0.02,evidence:'Working capital investment as share of revenue increase. Confirm from cash flow statement.',confidence:'Low'},
   wacc:{value:0.09,evidence:'Starting point only. Build from CAPM: risk free rate plus beta times equity risk premium, then target capital structure.',confidence:'Low'},
   costEquity:{value:0.10,evidence:'CAPM starting point. Analyst sets beta and risk free rate.',confidence:'Low'},
@@ -104,7 +104,7 @@ export function valueCompany(c,a,selected,horizon=1){
  const ret12=price&&target12?target12/price-1:null;
  const rating=ret12==null?null:ret12>0.15?'Buy':ret12<-0.05?'Sell':'Hold';
  const sanity=price&&pv?Math.abs(pv/price-1)>0.4:false;
- return{vals,pv,target,target12,ret12,rating:sanity?null:rating,sanity,impliedGrowth,rows,ev,tvShare:ev?(tvFcff/Math.pow(1+a.wacc,years))/ev:null,used,
+ return{horizon,vals,pv,target,target12,ret12,rating:sanity?null:rating,sanity,impliedGrowth,rows,ev,tvShare:ev?(tvFcff/Math.pow(1+a.wacc,years))/ev:null,used,
   annualised:price&&target?Math.pow(target/price,1/horizon)-1:null,totalReturn:price&&target?target/price-1:null};
 }
 function valueCompanyShallow(c,a){
@@ -117,3 +117,120 @@ function valueCompanyShallow(c,a){
 }
 export const fmt=(v,d=2)=>v==null||!isFinite(v)?'n/a':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 export const pct=v=>v==null||!isFinite(v)?'n/a':(v*100).toFixed(1)+'%';
+
+// Pre-report QC agent: deterministic checks run before any report is shown.
+// A failure blocks generation. A warning is an analyst flag that must be
+// visible, for example an assumption deliberately outside its historical range.
+export function qcReport({company:c,assumptions:assump,values:a,selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections=[]}){
+ const failures=[],warnings=[];
+ const fail=(check,fix)=>failures.push({check,fix});
+ const warn=(check,fix)=>warnings.push({check,fix});
+ const finite=x=>typeof x==='number'&&isFinite(x);
+ const close=(x,y,tol=0.01)=>finite(x)&&finite(y)&&Math.abs(x-y)<=Math.max(tol,Math.abs(y)*0.005);
+
+ if(!c||!finite(c.price)||c.price<=0)fail('Current price is missing.','Reload the company so a live price is fetched. Do not generate a rating or target without a price.');
+ if(c&&(!c.priceSource||/n\/a/i.test(c.priceSource)))fail('Price source is not labelled.','Reload the company and confirm the price source before generating.');
+ if(!c||!finite(c.shares)||c.shares<=0)fail('Diluted shares are missing.','Reload the filing data. Per-share value cannot be checked without diluted shares.');
+ if(!c?.revenue?.length||!finite(c.revenue.at(-1))||c.revenue.at(-1)<=0)fail('Latest revenue is missing.','Reload the SEC filing data before generating.');
+
+ if(!Number.isInteger(horizon)||horizon<1||horizon>10)fail('Target horizon is invalid.','Select a whole-year horizon from 1 to 10 years.');
+ if(v&&v.horizon!==horizon)fail(`Horizon mismatch: selected ${horizon} year(s), valuation used ${v.horizon}.`,'Reselect the horizon and regenerate. The cover target must match the slider.');
+ if(v&&finite(v.pv)&&finite(a?.costEquity)){
+  const expectedTarget=v.pv*Math.pow(1+a.costEquity,horizon);
+  if(!close(v.target,expectedTarget,0.05))fail('Target does not roll forward from model value at the selected horizon.','Check horizon and cost of equity, then regenerate.');
+  const expected12=v.pv*(1+a.costEquity);
+  if(!close(v.target12,expected12,0.05))fail('12-month target arithmetic is wrong.','Regenerate after checking cost of equity. Rating must use the 12-month target.');
+ }
+ if(v&&c&&finite(c.price)&&c.price>0&&finite(v.target)){
+  if(!close(v.totalReturn,v.target/c.price-1,0.001))fail('Implied total return arithmetic is wrong.','Regenerate. Cover return must equal target divided by price minus one.');
+  if(!close(v.annualised,Math.pow(v.target/c.price,1/horizon)-1,0.001))fail('Annualised return arithmetic is wrong.','Regenerate. Annualised return must compound over the selected horizon.');
+  if(!close(v.ret12,v.target12/c.price-1,0.001))fail('12-month return arithmetic is wrong.','Regenerate. Rating bands apply only to 12-month total return.');
+ }
+
+ const weightTotal=(sel||[]).filter(s=>s.id!=='reverse').reduce((sum,s)=>sum+(+s.weight||0),0);
+ if(!sel?.length)fail('No valuation model is selected.','Tick at least one valuation model and click Apply selection.');
+ if(Math.round(weightTotal)!==100)fail(`Valuation weights total ${weightTotal}%, not 100%.`,'Adjust weights to total exactly 100% and click Apply selection.');
+ if(v){
+  const expectedUsed=(sel||[]).filter(s=>s.id!=='reverse').map(s=>s.id);
+  const missing=expectedUsed.filter(id=>!v.used?.includes(id));
+  if(missing.length)fail(`Selected model(s) did not produce a usable value: ${missing.join(', ')}.`,'Remove the model, fix its inputs, or replace it with a sourced model. Do not silently drop a ticked model.');
+  for(const id of expectedUsed)if(!finite(v.vals?.[id]))fail(`Model ${id} returned no finite value.`,'Fix that model inputs or untick it and apply the selection again.');
+ }
+ if(bear&&v&&bull&&!(bear.target<v.target&&v.target<bull.target))fail('Bear, base and bull targets are not in order.','Check scenario growth and margin deltas. Bear must be below base and bull above base.');
+
+ for(const [k,val] of Object.entries(a||{})){
+  if(!finite(val))fail(`Assumption ${k} is not a number.`,'Enter a numeric assumption before generating.');
+  const range=assump?.[k]?.range;
+  if(range&&finite(val)&&(val<range[0]||val>range[1]))warn(`Assumption ${k} is outside its historical range (${(range[0]*100).toFixed(1)}% to ${(range[1]*100).toFixed(1)}%).`,'Keep it only with a written analyst reason, for example structural margin change or guidance. Otherwise reset it inside the range.');
+ }
+ if(finite(a?.growth)&&(a.growth<-0.2||a.growth>0.4))fail('Revenue growth assumption is outside a credible range.','Set growth from company history, guidance and market capacity. Do not use an arbitrary growth rate.');
+ if(finite(a?.ebitMargin)&&(a.ebitMargin<-0.5||a.ebitMargin>0.8))fail('EBIT margin assumption is outside a credible range.','Set margin from reported history and segment mix.');
+ if(finite(a?.taxRate)&&(a.taxRate<0||a.taxRate>0.5))fail('Tax rate assumption is invalid.','Use the reported effective rate or statutory rate, between 0% and 50%.');
+ if(finite(a?.wacc)&&finite(a?.terminalGrowth)&&a.wacc<=a.terminalGrowth)fail('WACC is not above terminal growth.','Raise WACC or lower terminal growth. Terminal value is undefined otherwise.');
+ if(finite(a?.costEquity)&&finite(a?.terminalGrowth)&&a.costEquity<=a.terminalGrowth)fail('Cost of equity is not above terminal growth.','Raise cost of equity or lower terminal growth.');
+ if(finite(a?.wacc)&&(a.wacc<0.03||a.wacc>0.2))warn('WACC is outside the usual 3% to 20% check range.','Show the CAPM and capital structure build before publishing.');
+ if(finite(a?.terminalGrowth)&&a.terminalGrowth>0.04)warn('Terminal growth is above 4%.','Justify it against long-run nominal GDP or lower it.');
+
+ const multipleKeys={'ev-ebitda':'exitMultiple','pe':'peMultiple','pb':'pbMultiple','ev-sales':'evSalesMultiple'};
+ for(const s of sel||[]){
+  const key=multipleKeys[s.id];if(!key)continue;
+  const evidence=assump?.[key]?.evidence||'';
+  if(!finite(a?.[key])||a[key]<=0)fail(`Multiple ${key} is missing or invalid.`,'Enter a positive sourced multiple or untick that model.');
+  if(!/(own current|peer median|sourced)/i.test(evidence))fail(`Multiple ${key} is not labelled by source.`,'Label it as company own current multiple or sourced peer median. Generic multiples must not be presented as comps.');
+  if(/generic|starting point/i.test(evidence)&&!/own current|peer median|sourced/i.test(evidence))fail(`Multiple ${key} is a generic placeholder.`,'Replace it with the company own multiple or a sourced peer median.');
+ }
+
+ if(v){
+  if(!finite(v.pv)||v.pv<=0)fail('Model value per share is missing or not positive.','Check shares, net debt, cash flow and selected models before generating.');
+  if(!finite(v.target)||v.target<=0)fail('Target price is missing or not positive.','Fix valuation inputs. A negative or blank target must never reach the cover.');
+  if(v.sanity||(c&&finite(c.price)&&finite(v.pv)&&Math.abs(v.pv/c.price-1)>0.4))fail('Target sanity check failed: model value is more than 40% from market price.','Reconcile growth, margin, capex, WACC and multiples against market-implied expectations in writing, or correct the assumptions. Do not publish this target yet.');
+  if(finite(v.tvShare)&&(v.tvShare<0||v.tvShare>1))fail('Terminal value share is impossible.','Check terminal growth, WACC and final-year free cash flow.');
+  else if(finite(v.tvShare)&&v.tvShare>0.85)warn('Terminal value is over 85% of enterprise value.','Show sensitivity and explain why near-term cash flow contributes so little.');
+  if(!finite(v.impliedGrowth))fail('Reverse DCF implied growth is missing.','Check price and DCF inputs. The report must explain the gap to market expectations.');
+ }
+
+ if(v?.rows){
+  if(v.rows.length!==10)fail('Forecast does not contain 10 years.','Regenerate the forecast. The model must forecast 10 years before terminal value.');
+  let prev=c?.revenue?.at(-1);
+  v.rows.forEach((r,i)=>{
+   const t=i+1;
+   if(r.year!==t)fail(`Forecast year label is wrong at row ${t}.`,'Regenerate the forecast table.');
+   if(![r.revenue,r.ebit,r.netIncome,r.fcff,r.fcfe].every(finite))fail(`Forecast year ${t} contains a blank or non-numeric figure.`,'Fix the missing filing or assumption input. Do not publish blank forecast cells.');
+   if(finite(prev)&&finite(r.revenue)&&finite(a?.ebitMargin)&&!close(r.ebit,r.revenue*a.ebitMargin,1))fail(`Forecast EBIT arithmetic is wrong in year ${t}.`,'EBIT must equal forecast revenue times EBIT margin.');
+   if(finite(prev)&&finite(r.revenue)){
+    const g=r.revenue/prev-1;
+    const da=r.revenue*a.daPct;
+    const capexPct=a.capexPct+(a.daPct-a.capexPct)*Math.min(1,t/5);
+    const capex=r.revenue*capexPct;
+    const wc=r.revenue*g*a.wcPct*10;
+    const expectedFcff=r.ebit*(1-a.taxRate)+da-capex-wc;
+    if(!close(r.fcff,expectedFcff,2))fail(`Forecast FCFF arithmetic is wrong in year ${t}.`,'FCFF must equal NOPAT plus depreciation, minus capex and working capital.');
+    const expectedNi=r.ebit*(1-a.taxRate)-(c.netDebt>0?c.netDebt*0.04*(1-a.taxRate):0);
+    if(!close(r.netIncome,expectedNi,2))fail(`Forecast net income arithmetic is wrong in year ${t}.`,'Check tax and interest assumptions.');
+    if(!close(r.fcfe,r.netIncome+da-capex-wc,2))fail(`Forecast FCFE arithmetic is wrong in year ${t}.`,'FCFE must reconcile to net income, depreciation, capex and working capital.');
+   }
+   prev=r.revenue;
+  });
+ }else fail('Forecast rows are missing.','Regenerate after loading filing history and assumptions.');
+
+ const expectedRating=v&&finite(v.ret12)?(v.ret12>0.15?'Buy':v.ret12<-0.05?'Sell':'Hold'):null;
+ if(audience==='sell'){
+  if(!expectedRating)fail('Sell-side rating cannot be set.','A sell-side report needs a price and 12-month target before a Buy, Hold or Sell rating.');
+  if(v&&!v.sanity&&v.rating!==expectedRating)fail('Sell-side rating does not match the 12-month return band.','Set rating only from 12-month total return: Buy above 15%, Hold -5% to 15%, Sell below -5%.');
+  for(const required of ['rating','target','catalysts','estimates','risks','disclosures'])if(!sections.includes(required))fail(`Sell-side report is missing the ${required} section.`,'Add the missing external-client section before generating.');
+  if(sections.includes('sizing'))fail('Sell-side report contains buy-side position sizing.','Remove internal sizing from the external client report.');
+ }else if(audience==='buy'){
+  if(cover&&!/no published rating/i.test(String(cover.rating||'')))fail('Buy-side memo shows a published rating.','Remove the rating. Buy-side memos show expected return, downside and sizing for the investment committee.');
+  for(const required of ['variant view','downside','sizing','break triggers','estimates','risks','conclusion'])if(!sections.includes(required))fail(`Buy-side memo is missing the ${required} section.`,'Add the missing internal investment committee section before generating.');
+  if(sections.includes('rating'))fail('Buy-side memo contains a sell-side rating section.','Replace rating with variant view, expected return and downside.');
+ }else fail('Report audience is not selected.','Choose sell-side report or buy-side memo.');
+
+ if(cover){
+  for(const [k,val] of Object.entries(cover)){
+   if(val==null||/null|undefined|nan|n\/a/i.test(String(val)))fail(`Cover field ${k} is blank or shows n/a.`,'Fix the missing price, target, return or rating input. The cover must never show null or n/a.');
+  }
+  if(audience==='sell'&&expectedRating&&!String(cover.rating||'').includes(expectedRating))fail('Cover rating does not match the 12-month rating.','Regenerate the cover from the checked 12-month return.');
+ }else fail('Report cover was not prepared for QC.','Prepare rating, price, target and return, then run QC before showing the report.');
+
+ return{ok:failures.length===0,failures,warnings};
+}
