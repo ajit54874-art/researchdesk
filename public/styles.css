@@ -1,0 +1,16 @@
+*{box-sizing:border-box}body{margin:0;font-family:Georgia,serif;color:#14213d;background:#f7f8fa}
+header{background:#0b1f3a;color:#fff;padding:18px 28px;display:flex;gap:18px;align-items:baseline;flex-wrap:wrap}
+.brand{font-size:30px;font-weight:700;letter-spacing:.5px}.tag{color:#bcd0ea;font-family:Arial}#userbar{margin-left:auto;font-family:Arial;font-size:14px}
+main{max-width:1080px;margin:28px auto;padding:0 18px 60px}.card{background:#fff;border:1px solid #d9e0ea;border-radius:12px;padding:24px;margin:18px 0;box-shadow:0 2px 10px #0001}
+h1,h2,h3{color:#0b1f3a}input,select,button{font:16px Arial;padding:11px;border-radius:8px;border:1px solid #b9c4d4}
+button{background:#0b6e4f;color:#fff;border:0;cursor:pointer;font-weight:700}button.secondary{background:#e8edf4;color:#14213d}
+input{width:100%;margin:6px 0 12px}.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1}
+.dropdown{border:1px solid #d9e0ea;border-radius:8px;background:#fff}.dropdown div{padding:11px;cursor:pointer;font-family:Arial}.dropdown div:hover{background:#eef3fa}
+table{width:100%;border-collapse:collapse;font-family:Arial;font-size:14px}td,th{padding:8px;border-bottom:1px solid #e3e8f0;text-align:right}td:first-child,th:first-child{text-align:left}
+.num{cursor:pointer;color:#0b4f8a;text-decoration:underline dotted}.badge{background:#0b6e4f;color:#fff;border-radius:20px;padding:2px 9px;font:12px Arial}
+.warn{background:#fff4e5;border:1px solid #e8b25a;padding:12px;border-radius:8px;font-family:Arial}
+.popup{position:fixed;inset:auto 18px 18px auto;max-width:420px;background:#fff;border:1px solid #b9c4d4;border-radius:12px;padding:18px;box-shadow:0 8px 30px #0003;font-family:Arial;z-index:9}
+.hidden{display:none}.report{background:#fff;padding:36px;border:1px solid #d9e0ea}.cover{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;border-top:4px solid #0b1f3a;border-bottom:1px solid #ccc;padding:16px 0;font-family:Arial}
+.cover b{font-size:24px;display:block}.small{font:13px Arial;color:#52627a}.slider{width:100%}
+@media print{header,#controls{display:none}main{max-width:none}.report{border:0}}
+@media(max-width:700px){.cover{grid-template-columns:1fr 1fr}}
