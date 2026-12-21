@@ -5,7 +5,7 @@ const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content
 const enc=new TextEncoder();
 async function hashPw(pw,salt){
  const key=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
- const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:210000,hash:'SHA-256'},key,256);
+ const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256);
  return [...new Uint8Array(bits)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 const token=()=>crypto.randomUUID()+crypto.randomUUID();
