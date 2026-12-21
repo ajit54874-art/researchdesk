@@ -66,46 +66,349 @@ export function validateSavedReport(body){
 const reportMeta=r=>r?{id:r.id,title:r.title,ticker:r.ticker,companyName:r.companyName||r.company_name,
  audience:r.audience,horizon:r.horizon,rating:r.rating,price:r.price,target:r.target,
  createdAt:r.createdAt??r.created_at,updatedAt:r.updatedAt??r.updated_at}:null;
-async function edgar(url){const r=await fetch(url,{headers:{'User-Agent':UA,'Accept-Encoding':'gzip, deflate',Host:new URL(url).host}});if(!r.ok)throw new Error('EDGAR '+r.status);return r;}
+async function edgar(url){
+ let lastErr;
+ for(let attempt=0;attempt<3;attempt++){
+  try{
+   const r=await fetch(url,{headers:{'User-Agent':UA,'Accept-Encoding':'gzip, deflate',Host:new URL(url).host}});
+   if(r.ok)return r;
+   lastErr=new Error('EDGAR '+r.status);
+   if(r.status!==429&&r.status!==403&&r.status<500)throw lastErr;
+  }catch(e){lastErr=e;if(/EDGAR 4(?!29|03)/.test(e.message))throw e;}
+  await new Promise(res=>setTimeout(res,400*(attempt+1)));
+ }
+ throw lastErr||new Error('EDGAR request failed');
+}
 let tickersCache=null;
 async function tickers(){if(tickersCache)return tickersCache;const r=await edgar('https://www.sec.gov/files/company_tickers.json');tickersCache=Object.values(await r.json());return tickersCache;}
-function series(facts,tags,unit='USD'){
- for(const tag of tags){const u=facts?.facts?.['us-gaap']?.[tag]?.units?.[unit];if(!u)continue;
-  const rows=u.filter(x=>x.form==='10-K'&&x.fp==='FY'&&x.val!=null);
-  const byEnd={};for(const x of rows)byEnd[x.end]=x;
-  const sorted=Object.values(byEnd).sort((a,b)=>a.end<b.end?-1:1).slice(-5);
-  if(sorted.length)return{tag,rows:sorted};}
- return{tag:tags[0],rows:[]};
+
+// ---- EDGAR XBRL extraction ----
+// Companies switch XBRL tags over time (NVDA: RevenueFromContract... stops
+// FY2022, Revenues continues; MA: NetIncomeLoss stops 2013, ProfitLoss
+// continues). Taking the first tag with any data therefore truncates the
+// history. Instead merge every alias per fiscal period: for each period end
+// cluster, the highest-priority tag reporting that period wins, and within a
+// tag the latest filing wins (amended 10-K/A and restated comparatives).
+const ANNUAL_FORMS=/^(10-K|20-F|40-F)(\/A)?$/;
+const INSTANT_FORMS=/^(10-K|10-Q|20-F|40-F|6-K)(\/A)?$/;
+const DAY=864e5;
+const daysBetween=(a,b)=>(Date.parse(b)-Date.parse(a))/DAY;
+
+// Pick the reporting currency: the unit with the most recent annual revenue.
+function pickCurrency(facts){
+ const units=['USD','EUR','GBP','JPY','CNY','INR','CAD','AUD','CHF','KRW','TWD','HKD'];
+ let best='USD',bestEnd='';
+ for(const unit of units){
+  for(const ns of ['us-gaap','ifrs-full']){
+   for(const tag of ['Revenues','Revenue','RevenueFromContractWithCustomerExcludingAssessedTax']){
+    const rows=facts?.facts?.[ns]?.[tag]?.units?.[unit]||[];
+    for(const x of rows)if(ANNUAL_FORMS.test(x.form)&&x.start&&daysBetween(x.start,x.end)>300&&x.end>bestEnd){bestEnd=x.end;best=unit;}
+   }
+  }
+ }
+ return best;
 }
+
+// Annual flow series (income statement / cash flow) or instant series
+// (balance sheet). kind: 'flow' | 'instant'. Returns rows oldest..newest,
+// each row carrying its own tag/namespace so sources stay truthful when the
+// tag changes mid-history.
+export function edgarSeries(facts,tags,unit='USD',kind='flow'){
+ const candidates=[];
+ tags.forEach((tag,priority)=>{
+  for(const ns of ['us-gaap','ifrs-full','dei']){
+   const rows=facts?.facts?.[ns]?.[tag]?.units?.[unit];
+   if(!rows)continue;
+   for(const x of rows){
+    if(x.val==null||!x.end)continue;
+    if(kind==='flow'){
+     if(!ANNUAL_FORMS.test(x.form||''))continue;
+     if(!x.start)continue;
+     const dur=daysBetween(x.start,x.end);
+     if(dur<300||dur>400)continue; // full fiscal year only, no quarters/YTD
+    }else{
+     if(!INSTANT_FORMS.test(x.form||''))continue;
+     if(x.start)continue; // balance sheet facts are instant, no duration
+    }
+    candidates.push({...x,tag,namespace:ns,priority,derived:false});
+   }
+  }
+ });
+ if(!candidates.length)return{tag:tags[0],rows:[]};
+ // Cluster period ends within 15 days (52/53-week year ends drift a few days,
+ // and aliases can carry slightly different end dates for the same period).
+ candidates.sort((a,b)=>a.end<b.end?-1:a.end>b.end?1:0);
+ const clusters=[];
+ for(const c of candidates){
+  const last=clusters.at(-1);
+  if(last&&Math.abs(daysBetween(last.end,c.end))<=15)last.rows.push(c);
+  else clusters.push({end:c.end,rows:[c]});
+ }
+ const picked=clusters.map(cluster=>{
+  // Highest-priority alias for this period; latest filing of that alias wins.
+  const bestPriority=Math.min(...cluster.rows.map(r=>r.priority));
+  const sameTag=cluster.rows.filter(r=>r.priority===bestPriority);
+  sameTag.sort((a,b)=>(a.filed||'')<(b.filed||'')?-1:1);
+  return sameTag.at(-1);
+ });
+ // Drop stale duplicate clusters closer than ~9 months to the next one
+ // (transition periods after a fiscal year change); keep the later period.
+ const spaced=[];
+ for(const row of picked){
+  const prev=spaced.at(-1);
+  if(kind==='flow'&&prev&&daysBetween(prev.end,row.end)<270)spaced[spaced.length-1]=row;
+  else spaced.push(row);
+ }
+ const rows=kind==='flow'?spaced.slice(-5):spaced;
+ return{tag:rows.at(-1)?.tag||tags[0],rows};
+}
+
+const TAGS={
+ revenue:['Revenues','RevenuesNetOfInterestExpense','Revenue','RevenueFromContractWithCustomerExcludingAssessedTax',
+  'RevenueFromContractWithCustomerIncludingAssessedTax','SalesRevenueNet','RevenueFromContractsWithCustomers'],
+ ebit:['OperatingIncomeLoss','ProfitLossFromOperatingActivities'],
+ netIncome:['NetIncomeLoss','NetIncomeLossAvailableToCommonStockholdersBasic','ProfitLoss',
+  'ProfitLossAttributableToOwnersOfParent','NetIncomeLossAvailableToCommonStockholdersDiluted'],
+ daTotal:['DepreciationDepletionAndAmortization','DepreciationAndAmortization','DepreciationAmortizationAndAccretionNet'],
+ depreciation:['Depreciation','DepreciationNonproduction','AdjustmentsForDepreciationExpense'],
+ amortization:['AmortizationOfIntangibleAssets','FiniteLivedIntangibleAssetsAmortizationExpense','AdjustmentsForAmortisationExpense'],
+ capex:['PaymentsToAcquirePropertyPlantAndEquipment','PaymentsToAcquireProductiveAssets',
+  'PaymentsToAcquireOtherPropertyPlantAndEquipment','PurchaseOfPropertyPlantAndEquipment','PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities'],
+ cfo:['NetCashProvidedByUsedInOperatingActivities','NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
+  'CashFlowsFromUsedInOperatingActivities'],
+ grossProfit:['GrossProfit'],
+ costOfRevenue:['CostOfRevenue','CostOfGoodsAndServicesSold','CostOfGoodsSold'],
+ operatingExpenses:['OperatingExpenses'],
+ sga:['SellingGeneralAndAdministrativeExpense'],
+ rd:['ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost','ResearchAndDevelopmentExpense'],
+ costsAndExpenses:['CostsAndExpenses'],
+ noninterestExpense:['NoninterestExpense'],
+ provision:['ProvisionForLoanLeaseAndOtherLosses','ProvisionForCreditLosses'],
+ pretax:['IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest',
+  'IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments',
+  'ProfitLossBeforeTax'],
+ tax:['IncomeTaxExpenseBenefit'],
+ minorityIncome:['NetIncomeLossAttributableToNoncontrollingInterest'],
+ interest:['InterestExpense','InterestExpenseDebt','InterestExpenseNonoperating'],
+ otherNonoperating:['OtherNonoperatingIncomeExpense'],
+ dividends:['PaymentsOfDividendsCommonStock','PaymentsOfDividends','DividendsPaid'],
+ cash:['CashAndCashEquivalentsAtCarryingValue','CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents','CashAndCashEquivalents'],
+ debtCurrent:['DebtCurrent','LongTermDebtCurrent'],
+ debtNoncurrent:['LongTermDebtNoncurrent','DebtNoncurrent'],
+ debtTotal:['LongTermDebt'],
+ equity:['StockholdersEquity','StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest','Equity'],
+ minority:['MinorityInterest','NoncontrollingInterest'],
+ assets:['Assets'],currentAssets:['AssetsCurrent'],currentLiabilities:['LiabilitiesCurrent'],
+ ppe:['PropertyPlantAndEquipmentNet','PremisesAndEquipmentNet','PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization'],
+};
+const sourceOf=(cik,row)=>row?{tag:row.tag,namespace:row.namespace||'us-gaap',form:row.form,filed:row.filed,
+ end:row.end,start:row.start||null,accession:row.accn,derived:!!row.derived,
+ ...(row.formula?{formula:row.formula}:{}),
+ ...(row.components?{components:row.components.map(c=>sourceOf(cik,c))}:{}),
+ url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${(row.accn||'').replaceAll('-','')}/${row.accn}-index.html`}:null;
+
+// Build aligned annual financials from companyfacts. Pure function for tests.
+// Values in millions of reporting currency, except eps/shares (millions).
+export function buildFinancials(facts,cik){
+ const currency=pickCurrency(facts);
+ const flow=tags=>edgarSeries(facts,tags,currency,'flow');
+ const instant=tags=>edgarSeries(facts,tags,currency,'instant');
+ const S={};
+ for(const [key,tags] of Object.entries(TAGS)){
+  S[key]=['cash','debtCurrent','debtNoncurrent','debtTotal','equity','minority','assets','currentAssets','currentLiabilities','ppe'].includes(key)
+   ?instant(tags):flow(tags);
+ }
+ S.shares=edgarSeries(facts,['WeightedAverageNumberOfDilutedSharesOutstanding',
+  'AdjustedWeightedAverageShares','WeightedAverageNumberOfSharesOutstandingBasic','WeightedAverageShares'],'shares','flow');
+ S.sharesInstant=edgarSeries(facts,['EntityCommonStockSharesOutstanding','CommonStockSharesOutstanding'],'shares','instant');
+ S.eps=edgarSeries(facts,['EarningsPerShareDiluted','DilutedEarningsLossPerShare','EarningsPerShareBasic','BasicEarningsLossPerShare'],currency+'/shares','flow');
+
+ // Anchor periods: revenue history. If revenue is somehow shorter/staler
+ // than net income, anchor on the longer core series so recent years show.
+ const anchor=(S.revenue.rows.length&&
+   (!S.netIncome.rows.length||S.revenue.rows.at(-1).end>=S.netIncome.rows.at(-1).end||
+    daysBetween(S.revenue.rows.at(-1).end,S.netIncome.rows.at(-1).end)<400))
+  ?S.revenue:S.netIncome;
+ const periods=anchor.rows;
+ // Align a series to anchor periods by nearest period end within 45 days.
+ const alignRows=s=>periods.map(p=>{
+  let best=null,bestGap=Infinity;
+  for(const r of s.rows){const gap=Math.abs(daysBetween(p.end,r.end));if(gap<bestGap){bestGap=gap;best=r;}}
+  return bestGap<=45?best:null;
+ });
+ const val=r=>r?r.val/1e6:null;
+ const A={}; // aligned rows per key
+ for(const key of Object.keys(S))A[key]=alignRows(S[key]);
+ const V={}; // aligned values (millions)
+ for(const key of Object.keys(S))V[key]=A[key].map(val);
+ V.eps=A.eps.map(r=>r?r.val:null);
+ V.shares=A.shares.map(val);
+
+ // Derived figures: analyst arithmetic from reported components in the same
+ // filing period, labelled derived with the formula. Never blank if the
+ // components are reported.
+ const derivedNotes=[];
+ const setDerived=(key,i,value,formula,componentKeys)=>{
+  if(value==null||!isFinite(value))return false;
+  V[key][i]=value;
+  const comps=componentKeys.map(k=>A[k][i]).filter(Boolean);
+  const base=comps[0]||periods[i];
+  A[key][i]={...base,tag:'Derived',derived:true,formula,components:comps,end:periods[i].end};
+  derivedNotes.push({field:key,year:periods[i].end.slice(0,4),periodEnd:periods[i].end,formula});
+  return true;
+ };
+ const has=(key,i)=>V[key][i]!=null&&isFinite(V[key][i]);
+
+ periods.forEach((p,i)=>{
+  // D&A: reported total first; else depreciation + amortisation from the
+  // cash-flow statement components.
+  if(has('daTotal',i)){V.da=V.da||[];V.da[i]=V.daTotal[i];A.da=A.da||[];A.da[i]=A.daTotal[i];}
+  else{
+   V.da=V.da||[];A.da=A.da||[];
+   if(has('depreciation',i)&&has('amortization',i))
+    setDerived('da',i,V.depreciation[i]+V.amortization[i],
+     'Depreciation + amortisation of intangible assets (cash-flow components)',['depreciation','amortization']);
+   else if(has('depreciation',i))
+    setDerived('da',i,V.depreciation[i],'Depreciation as reported; no separate amortisation reported',['depreciation']);
+   else if(has('amortization',i))
+    setDerived('da',i,V.amortization[i],'Amortisation as reported; no separate depreciation reported',['amortization']);
+   else{V.da[i]=null;A.da[i]=null;}
+  }
+  // Gross profit from revenue and cost of revenue.
+  if(!has('grossProfit',i)&&has('revenue',i)&&has('costOfRevenue',i))
+   setDerived('grossProfit',i,V.revenue[i]-V.costOfRevenue[i],'Revenue - cost of revenue',['revenue','costOfRevenue']);
+  // Revenue from gross profit and cost of revenue.
+  if(!has('revenue',i)&&has('grossProfit',i)&&has('costOfRevenue',i))
+   setDerived('revenue',i,V.grossProfit[i]+V.costOfRevenue[i],'Gross profit + cost of revenue',['grossProfit','costOfRevenue']);
+  // EBIT / operating income derivations.
+  if(!has('ebit',i)){
+   if(has('revenue',i)&&has('costsAndExpenses',i))
+    setDerived('ebit',i,V.revenue[i]-V.costsAndExpenses[i],'Revenue - total costs and expenses',['revenue','costsAndExpenses']);
+   else if(has('grossProfit',i)&&has('operatingExpenses',i))
+    setDerived('ebit',i,V.grossProfit[i]-V.operatingExpenses[i],'Gross profit - operating expenses',['grossProfit','operatingExpenses']);
+   else if(has('grossProfit',i)&&has('sga',i)&&(has('rd',i)||true))
+    setDerived('ebit',i,V.grossProfit[i]-V.sga[i]-(V.rd[i]||0),
+     'Gross profit - selling, general and administrative - research and development',['grossProfit','sga','rd']);
+   else if(has('revenue',i)&&has('noninterestExpense',i))
+    setDerived('ebit',i,V.revenue[i]-V.noninterestExpense[i]-(V.provision[i]||0),
+     'Revenue - noninterest expense - provision for credit losses (bank operating income before tax)',
+     ['revenue','noninterestExpense','provision']);
+   else if(has('pretax',i)&&has('interest',i))
+    setDerived('ebit',i,V.pretax[i]+V.interest[i]-(V.otherNonoperating[i]||0),
+     'Pre-tax income + interest expense - other nonoperating income',['pretax','interest','otherNonoperating']);
+  }
+  // Net income from pre-tax, tax and noncontrolling interest; else EPS x shares.
+  if(!has('netIncome',i)){
+   if(has('pretax',i)&&has('tax',i))
+    setDerived('netIncome',i,V.pretax[i]-V.tax[i]-(V.minorityIncome[i]||0),
+     'Pre-tax income - income tax - income attributable to noncontrolling interest',
+     ['pretax','tax','minorityIncome']);
+   else if(V.eps[i]!=null&&has('shares',i))
+    setDerived('netIncome',i,V.eps[i]*V.shares[i],'Diluted EPS x diluted shares',['eps','shares']);
+  }
+  // Capex from PP&E movement plus depreciation when cash capex is not tagged
+  // (common for banks and utilities): closing PP&E = opening + capex - depreciation.
+  if(!has('capex',i)&&has('ppe',i)&&has('da',i)){
+   const priorEnd=new Date(Date.parse(periods[i].end)-365*DAY).toISOString().slice(0,10);
+   let prior=null,bestGap=Infinity;
+   for(const r of S.ppe.rows){const gap=Math.abs(daysBetween(priorEnd,r.end));if(gap<bestGap){bestGap=gap;prior=r;}}
+   if(prior&&bestGap<=45){
+    const priorVal=prior.val/1e6;
+    // Temporarily expose prior PP&E as a component row for the source popup.
+    const savedPpe=A.ppe[i];
+    setDerived('capex',i,V.ppe[i]-priorVal+V.da[i],
+     'Closing PP&E - opening PP&E + depreciation and amortisation (approx. capex, before disposals and impairments)',
+     ['ppe','da']);
+    if(A.capex[i])A.capex[i].components=[savedPpe,prior,A.da[i]].filter(Boolean);
+   }
+  }
+  // EPS from net income and shares.
+  if(V.eps[i]==null&&has('netIncome',i)&&has('shares',i)&&V.shares[i])
+   setDerived('eps',i,V.netIncome[i]/V.shares[i],'Net income / diluted shares',['netIncome','shares']);
+ });
+ if(!V.da){V.da=periods.map(()=>null);A.da=periods.map(()=>null);}
+
+ // Latest balance-sheet values (10-Q instants included, most recent wins).
+ const latestVal=s=>s.rows.length?s.rows.at(-1).val/1e6:null;
+ const latestRow=s=>s.rows.at(-1)||null;
+ let debt=null,debtRow=null;
+ const dCur=latestVal(S.debtCurrent),dNon=latestVal(S.debtNoncurrent);
+ if(dCur!=null&&dNon!=null&&Math.abs(daysBetween(latestRow(S.debtCurrent).end,latestRow(S.debtNoncurrent).end))<=45){
+  debt=dCur+dNon;
+  debtRow={...latestRow(S.debtNoncurrent),tag:'Derived',derived:true,
+   formula:'Current debt + noncurrent debt',components:[latestRow(S.debtCurrent),latestRow(S.debtNoncurrent)].filter(Boolean)};
+  derivedNotes.push({field:'debt',year:(debtRow.end||'').slice(0,4),periodEnd:debtRow.end,formula:debtRow.formula});
+ }else if(dNon!=null){debt=dNon;debtRow=latestRow(S.debtNoncurrent);}
+ else{debt=latestVal(S.debtTotal);debtRow=latestRow(S.debtTotal);}
+ const cash=latestVal(S.cash),equity=latestVal(S.equity);
+ const sharesLatest=(V.shares.filter(v=>v!=null).at(-1))??latestVal(S.sharesInstant);
+ const sources={};
+ const sourceKeys=['revenue','ebit','netIncome','da','capex','cfo','grossProfit','rd','interest',
+  'taxExpense','pretaxIncome','dividends','assets','currentAssets','currentLiabilities',
+  'cashHistory','debtHistory','equityHistory','eps','shares'];
+ const keyMap={taxExpense:'tax',pretaxIncome:'pretax',cashHistory:'cash',debtHistory:'debtNoncurrent',equityHistory:'equity'};
+ for(const key of sourceKeys){
+  const srcKey=keyMap[key]||key;
+  sources[key]=(A[srcKey]||[]).map(r=>sourceOf(cik,r));
+ }
+ sources.cash=[sourceOf(cik,latestRow(S.cash))];
+ sources.debt=[sourceOf(cik,debtRow)];
+ sources.equity=[sourceOf(cik,latestRow(S.equity))];
+ sources.minorities=[sourceOf(cik,latestRow(S.minority))];
+ const missing=[];
+ for(const key of ['revenue','ebit','netIncome','da','capex'])
+  if(!V[key]?.length||V[key].at(-1)==null)missing.push(key);
+ return{
+  currency,
+  years:periods.map(p=>p.end.slice(0,4)),
+  periodEnds:periods.map(p=>p.end),
+  revenue:V.revenue,ebit:V.ebit,netIncome:V.netIncome,da:V.da,capex:V.capex,
+  cfo:V.cfo,grossProfit:V.grossProfit,rd:V.rd,interest:V.interest,
+  taxExpense:V.tax,pretaxIncome:V.pretax,dividends:V.dividends,
+  assets:V.assets,currentAssets:V.currentAssets,currentLiabilities:V.currentLiabilities,
+  cashHistory:V.cash,debtHistory:V.debtNoncurrent,equityHistory:V.equity,
+  cash,debt,netDebt:(debt||0)-(cash||0),equity,
+  shares:sharesLatest,eps:V.eps,minorities:latestVal(S.minority),
+  derived:{
+   revenue:A.revenue.map(r=>!!r?.derived),ebit:A.ebit.map(r=>!!r?.derived),
+   netIncome:A.netIncome.map(r=>!!r?.derived),da:A.da.map(r=>!!r?.derived),
+   capex:A.capex.map(r=>!!r?.derived),
+  },
+  dataQuality:{latestPeriodEnd:periods.at(-1)?.end||null,missing,derived:derivedNotes,
+   note:derivedNotes.length?'Figures marked derived are calculated from reported filing components; formula shown in source popup and appendix.':'All core figures reported directly in filings.'},
+  sources,
+  roe:equity&&V.netIncome.at(-1)!=null?V.netIncome.at(-1)/equity:null,
+ };
+}
+
 async function company(cik,ticker){
  const pad=String(cik).padStart(10,'0');
  const [sub,facts]=await Promise.all([
   edgar(`https://data.sec.gov/submissions/CIK${pad}.json`).then(r=>r.json()),
   edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${pad}.json`).then(r=>r.json())]);
- const get=(tags,unit)=>series(facts,tags,unit);
- const rev=get(['RevenueFromContractWithCustomerExcludingAssessedTax','Revenues','SalesRevenueNet']);
- const ebit=get(['OperatingIncomeLoss']);const ni=get(['NetIncomeLoss']);
- const da=get(['DepreciationDepletionAndAmortization','DepreciationAmortizationAndAccretionNet']);
- const capex=get(['PaymentsToAcquirePropertyPlantAndEquipment']);
- const cash=get(['CashAndCashEquivalentsAtCarryingValue','CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents']);
- const debt=get(['LongTermDebtNoncurrent','LongTermDebt']);const equity=get(['StockholdersEquity']);
- const sharesS=get(['WeightedAverageNumberOfDilutedSharesOutstanding'],'shares');
- const epsS=get(['EarningsPerShareDiluted'],'USD/shares');
- const minority=get(['MinorityInterest']);
- const cfo=get(['NetCashProvidedByUsedInOperatingActivities']);
- const assets=get(['Assets']);const currentAssets=get(['AssetsCurrent']);
- const currentLiabilities=get(['LiabilitiesCurrent']);
- const grossProfit=get(['GrossProfit']);
- const rd=get(['ResearchAndDevelopmentExpense']);
- const interest=get(['InterestExpense','InterestExpenseDebt']);
- const taxExpense=get(['IncomeTaxExpenseBenefit']);
- const pretaxIncome=get(['IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest','IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments']);
- const dividends=get(['PaymentsOfDividendsCommonStock','PaymentsOfDividends']);
- const align=s=>rev.rows.map(r=>{const m=s.rows.find(x=>x.end===r.end);return m?m.val/1e6:null;});
- const last=s=>s.rows.at(-1)?s.rows.at(-1).val/1e6:null;
- const sources={};for(const [k,s] of Object.entries({revenue:rev,ebit,netIncome:ni,da,capex,cash,debt,equity,shares:sharesS,eps:epsS,minorities:minority,cfo,assets,currentAssets,currentLiabilities,grossProfit,rd,interest,taxExpense,pretaxIncome,dividends})){
-  sources[k]=s.rows.map(r=>({tag:s.tag,form:r.form,filed:r.filed,end:r.end,accession:r.accn,
-   url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${(r.accn||'').replaceAll('-','')}/${r.accn}-index.html`}));}
+ let fin=buildFinancials(facts,cik);
+ // Successor holding companies (new CIK, no filing history yet, e.g. a
+ // reorganised listing) carry no annual facts. Fall back to the predecessor
+ // registrant with the matching name in EDGAR company search, labelled.
+ if(!fin.revenue.length||fin.revenue.at(-1)==null){
+  try{
+   const queryName=String(sub.name||'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\b(holdings?|corp|corporation|inc|company|co)\b/gi,' ').replace(/\s+/g,' ').trim();
+   const atom=await edgar('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&company='+
+    encodeURIComponent(queryName)+'&type=10-K&dateb=&owner=include&count=10&output=atom').then(r=>r.text());
+   const predCik=atom.match(/<cik>(\d+)<\/cik>/)?.[1];
+   const predName=atom.match(/<conformed-name>([^<]+)<\/conformed-name>/)?.[1];
+   if(predCik&&Number(predCik)!==Number(cik)){
+    const predPad=String(predCik).padStart(10,'0');
+    const predFacts=await edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${predPad}.json`).then(r=>r.json());
+    const predFin=buildFinancials(predFacts,predCik);
+    if(predFin.revenue.length&&predFin.revenue.at(-1)!=null){
+     fin=predFin;
+     fin.dataQuality.predecessor={cik:Number(predCik),name:predName||null,
+      note:'Listed entity is a successor registrant with no annual filing history yet; financials are the predecessor registrant filings for the same business.'};
+    }
+   }
+  }catch(e){/* keep original empty financials, missing fields stay flagged */}
+ }
  let price=null,priceSource='n/a';
  try{const r=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':'Mozilla/5.0'}});
   const d=await r.json();const meta=d?.chart?.result?.[0]?.meta;if(meta?.regularMarketPrice){price=meta.regularMarketPrice;priceSource='Yahoo Finance delayed quote';}}catch(e){}
@@ -114,16 +417,8 @@ async function company(cik,ticker){
  const recent=sub.filings?.recent;const filings=[];
  if(recent)for(let i=0;i<Math.min(8,recent.form.length);i++)filings.push({form:recent.form[i],filed:recent.filingDate[i],accession:recent.accessionNumber[i],
   url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${recent.accessionNumber[i].replaceAll('-','')}/${recent.primaryDocument[i]}`});
- return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',currency:'USD',
-  years:rev.rows.map(r=>r.end.slice(0,4)),revenue:align(rev),ebit:align(ebit),netIncome:align(ni),da:align(da),capex:align(capex),
-  cash:last(cash),debt:last(debt),netDebt:(last(debt)||0)-(last(cash)||0),equity:last(equity),
-  cfo:align(cfo),assets:align(assets),currentAssets:align(currentAssets),currentLiabilities:align(currentLiabilities),
-  grossProfit:align(grossProfit),rd:align(rd),interest:align(interest),taxExpense:align(taxExpense),
-  pretaxIncome:align(pretaxIncome),dividends:align(dividends),
-  cashHistory:align(cash),debtHistory:align(debt),equityHistory:align(equity),
-  shares:sharesS.rows.at(-1)?sharesS.rows.at(-1).val/1e6:null,
-  eps:epsS.rows.map(r=>r.val),minorities:last(minority),price,priceSource,sources,filings,
-  roe:last(equity)&&ni.rows.at(-1)?(ni.rows.at(-1).val/1e6)/last(equity):null};
+ return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',
+  ...fin,price,priceSource,filings};
 }
 export default{async fetch(req,env){
  const url=new URL(req.url);const p=url.pathname;
