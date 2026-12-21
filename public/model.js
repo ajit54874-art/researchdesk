@@ -70,82 +70,253 @@ function horizonConfidence(confidence,horizon){
  return confidence;
 }
 
-export function deriveAssumptions(h,horizonInput=1){
- // h: arrays oldest..newest, USD m. Evidence based, mean reverting.
- // horizonInput: selected target timeframe in years (1 to 10), or {horizon}.
- const hp=horizonProfile(typeof horizonInput==='object'&&horizonInput!==null?horizonInput.horizon:horizonInput);
- const horizon=hp.horizon;
- const finite=v=>typeof v==='number'&&isFinite(v);
- const rev=(h.revenue||[]).filter(v=>finite(v)&&v>0), n=rev.length;
- const cagr=n>1?Math.pow(rev[n-1]/rev[0],1/(n-1))-1:0.05;
- const recent=n>2?Math.pow(rev[n-1]/rev[n-3],0.5)-1:cagr;
+// Company-specific factor profile. Two companies in the same industry must
+// not receive the same growth, margin, WACC or multiples merely because they
+// share a sector label. Every assumption below is derived from this
+// company's own filing history: revenue acceleration, margin and capex
+// trends, free-cash-flow conversion, leverage, ROE/ROIC, size and SIC.
+// Where a market input is not connected (beta, peer multiples), the proxy
+// is labelled as a proxy, never presented as sourced market data.
+const _finite=v=>typeof v==='number'&&isFinite(v);
+const _avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+const _median=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];};
+const _stdev=a=>{if(a.length<2)return 0;const m=_avg(a);return Math.sqrt(_avg(a.map(v=>(v-m)**2)));};
+const _slope=a=>{ // change per year, least squares on reported points
+ const pts=a.map((v,i)=>[i,v]).filter(([,v])=>_finite(v));
+ if(pts.length<2)return 0;
+ const mx=_avg(pts.map(p=>p[0])),my=_avg(pts.map(p=>p[1]));
+ const den=pts.reduce((s,p)=>s+(p[0]-mx)**2,0);
+ return den?pts.reduce((s,p)=>s+(p[0]-mx)*(p[1]-my),0)/den:0;
+};
+const _last=a=>{const v=(a||[]).filter(_finite);return v.length?v.at(-1):null;};
+const _p=v=>v==null||!isFinite(v)?'not reported':(v*100).toFixed(1)+'%';
+const _x=v=>v==null||!isFinite(v)?'not reported':v.toFixed(2)+'x';
+const _factor=(factor,observation,effect)=>({factor,observation,effect});
+
+export function companyFactorProfile(h={}){
+ const rev=(h.revenue||[]).filter(v=>_finite(v)&&v>0),n=rev.length;
+ const ratioSeries=(arr,allowNegative=false)=>(h.revenue||[]).map((r,i)=>{
+  const v=arr?.[i];
+  if(!_finite(v)||!_finite(r)||r<=0)return null;
+  if(!allowNegative&&v<=0)return null;
+  return v/r;
+ }).filter(v=>v!=null);
  const growthRates=[];
  for(let i=1;i<(h.revenue||[]).length;i++){
   const prev=h.revenue[i-1],cur=h.revenue[i];
-  if(finite(prev)&&finite(cur)&&prev>0&&cur>0)growthRates.push(cur/prev-1);
+  if(_finite(prev)&&_finite(cur)&&prev>0&&cur>0)growthRates.push(cur/prev-1);
  }
- const growthRange=growthRates.length?[Math.min(...growthRates),Math.max(...growthRates)]:null;
- const baseGrowth=clamp(hp.recentWeight*recent+(1-hp.recentWeight)*cagr,-0.05,0.35);
- let growth=baseGrowth+(0.025-baseGrowth)*hp.growthFade;
- // Near term stays inside reported growth history. Over a long horizon the
- // faded average growth can legitimately sit below the slowest reported
- // year, so the evidence range extends down to the faded value and the
- // evidence text says why, instead of clamping the fade away.
+ const cagr=n>1?Math.pow(rev[n-1]/rev[0],1/(n-1))-1:0.05;
+ const recentGrowth=n>2?Math.pow(rev[n-1]/rev[n-3],0.5)-1:cagr;
+ const latestGrowth=growthRates.length?growthRates.at(-1):cagr;
+ const priorGrowth=growthRates.length>1?_avg(growthRates.slice(0,-1)):cagr;
+ const acceleration=latestGrowth-priorGrowth;
+ const growthVolatility=_stdev(growthRates);
+ const margins=ratioSeries(h.ebit,true);
+ const marginTrend=_slope(margins);
+ const marginVolatility=_stdev(margins);
+ const capexRatios=ratioSeries(h.capex);
+ const daRatios=ratioSeries(h.da);
+ const capexTrend=_slope(capexRatios);
+ const daTrend=_slope(daRatios);
+ const latestCapexPct=capexRatios.length?capexRatios.at(-1):null;
+ const medianCapexPct=_median(capexRatios);
+ const capexExpansion=latestCapexPct!=null&&medianCapexPct>0?latestCapexPct/medianCapexPct-1:0;
+ const capexToDa=latestCapexPct!=null&&daRatios.length&&daRatios.at(-1)>0?latestCapexPct/daRatios.at(-1):null;
+ // FCF conversion: reported operating cash flow less capex, over net income.
+ // Without a cash-flow series, a labelled proxy from EBIT, tax, D&A, capex.
+ const taxForProxy=_finite(h.taxRate)?h.taxRate:0.21;
+ const fcfConversions=[];
+ (h.revenue||[]).forEach((r,i)=>{
+  const ni=h.netIncome?.[i],capex=h.capex?.[i];
+  if(!_finite(ni)||ni<=0||!_finite(capex))return;
+  if(_finite(h.cfo?.[i]))fcfConversions.push((h.cfo[i]-capex)/ni);
+  else if(_finite(h.ebit?.[i])&&_finite(h.da?.[i]))
+   fcfConversions.push((h.ebit[i]*(1-taxForProxy)+h.da[i]-capex)/ni);
+ });
+ const fcfConversion=_median(fcfConversions.slice(-3));
+ const fcfConversionReported=(h.cfo||[]).some(_finite);
+ const ebitdaLatest=(_last(h.ebit)||0)+(_last(h.da)||0);
+ const netDebt=_finite(h.netDebt)?h.netDebt:0;
+ const grossDebt=_finite(h.debt)?Math.max(h.debt,0):Math.max(netDebt,0);
+ const leverage=ebitdaLatest>0?netDebt/ebitdaLatest:null;
+ const debtToEquity=_finite(h.equity)&&h.equity>0?grossDebt/h.equity:null;
+ const interestCoverage=_finite(h.interest?.at?.(-1))&&h.interest.at(-1)>0&&_last(h.ebit)!=null
+  ?_last(h.ebit)/h.interest.at(-1):null;
+ const roe=_finite(h.roe)?h.roe:(_finite(h.equity)&&h.equity>0&&_last(h.netIncome)!=null?_last(h.netIncome)/h.equity:null);
+ const investedCapital=(_finite(h.equity)?h.equity:0)+Math.max(netDebt,0);
+ const roic=investedCapital>0&&_last(h.ebit)!=null?_last(h.ebit)*(1-taxForProxy)/investedCapital:null;
+ const revenueLatest=n?rev[n-1]:null;
+ const marketCap=h.price&&h.shares?h.price*h.shares:null;
+ // Size/maturity: revenue USD m on a log scale. USD 1bn is young, USD 500bn mature.
+ const maturity=revenueLatest?clamp((Math.log10(revenueLatest)-3)/3,0,1):0.5;
+ const sectorText=((h.sector||'')+' '+(h.sic||'')).toLowerCase();
+ const sectorRisk=/bank|insurance|credit|depository/.test(sectorText)?0.1
+  :/oil|gas|mining|steel|chemical|commodit|airline|auto/.test(sectorText)?0.18
+  :/software|semiconductor|internet|biotech|pharma/.test(sectorText)?0.12
+  :/utility|electric|gas distribution|food|beverage|retail/.test(sectorText)?-0.08:0;
+ const sectorLabel=h.sector||(h.sic?`SIC ${h.sic}`:'sector not reported');
+ // Beta: use a supplied market beta when present. Otherwise a labelled
+ // proxy from sector, leverage, earnings/growth volatility, size and quality.
+ const betaProxy=!_finite(h.beta);
+ const beta=_finite(h.beta)?clamp(h.beta,0.3,2.5):clamp(
+  0.82+sectorRisk
+  +clamp((leverage??0)*0.09,-0.08,0.42)
+  +clamp(growthVolatility*1.1,0,0.22)
+  +clamp(marginVolatility*1.4,0,0.18)
+  +(1-maturity)*0.14
+  -clamp(((roe??0.1)-0.1)*0.35,-0.05,0.12)
+  -clamp(((fcfConversion??0.7)-0.7)*0.08,-0.04,0.06),0.45,1.9);
+ const riskFreeRate=_finite(h.riskFreeRate)?h.riskFreeRate:0.043;
+ const equityRiskPremium=_finite(h.equityRiskPremium)?h.equityRiskPremium:0.05;
+ const costEquity=clamp(riskFreeRate+beta*equityRiskPremium,0.055,0.17);
+ const creditSpread=clamp(0.008+Math.max(leverage??0,0)*0.011+(interestCoverage!=null&&interestCoverage<3?0.02:0),0.005,0.06);
+ const costDebtPreTax=riskFreeRate+creditSpread;
+ // Effective tax from reported tax expense / pre-tax income when available.
+ const taxRates=[];
+ (h.revenue||[]).forEach((_,i)=>{
+  const tax=h.taxExpense?.[i],pretax=h.pretaxIncome?.[i];
+  if(_finite(tax)&&_finite(pretax)&&pretax>0)taxRates.push(clamp(tax/pretax,0,0.4));
+ });
+ const taxRate=_finite(h.taxRate)?h.taxRate:(_median(taxRates.slice(-3))??0.21);
+ const costDebtAfterTax=costDebtPreTax*(1-taxRate);
+ const equityWeight=marketCap&&marketCap+grossDebt>0?marketCap/(marketCap+grossDebt):0.85;
+ const debtWeight=1-equityWeight;
+ const wacc=clamp(equityWeight*costEquity+debtWeight*costDebtAfterTax,0.045,0.16);
+ const terminalGrowth=clamp(0.016+clamp(recentGrowth,0,0.2)*0.035-maturity*0.004+sectorRisk*0.01,0.012,0.03);
+ // Working capital: reported levels when available, else labelled proxy.
+ const wcLevels=(h.revenue||[]).map((_,i)=>{
+  if(_finite(h.workingCapital?.[i]))return h.workingCapital[i];
+  if(_finite(h.currentAssets?.[i])&&_finite(h.currentLiabilities?.[i]))
+   return h.currentAssets[i]-h.currentLiabilities[i];
+  return null;
+ });
+ const wcIntensities=[];
+ for(let i=1;i<wcLevels.length;i++){
+  const dRev=(h.revenue[i]||0)-(h.revenue[i-1]||0);
+  if(_finite(wcLevels[i])&&_finite(wcLevels[i-1])&&dRev>0)
+   wcIntensities.push(clamp((wcLevels[i]-wcLevels[i-1])/dRev,-0.1,0.3));
+ }
+ const wcReported=wcIntensities.length>0;
+ const wcPct=wcReported?clamp(_median(wcIntensities),0,0.08)
+  :clamp(0.025-clamp(((fcfConversion??0.7)-0.7)*0.02,-0.01,0.015)+clamp(capexExpansion*0.008,-0.005,0.01),0.003,0.05);
+ const payoutRatios=[];
+ (h.revenue||[]).forEach((_,i)=>{
+  const div=h.dividends?.[i],ni=h.netIncome?.[i];
+  if(_finite(div)&&div>=0&&_finite(ni)&&ni>0)payoutRatios.push(clamp(div/ni,0,1));
+ });
+ const payoutReported=payoutRatios.length>0;
+ const dividendPayout=payoutReported?clamp(_median(payoutRatios.slice(-3)),0,0.9):0.15;
+ // Quality score drives the own-multiple haircut: stronger growth, margin,
+ // ROE and cash conversion earn a smaller haircut; leverage and volatility
+ // earn a larger one. This is why same-sector multiples differ.
+ const latestMargin=margins.length?margins.at(-1):null;
+ const quality=clamp(
+  clamp(recentGrowth,-0.05,0.3)*0.55+clamp(latestMargin??0.1,-0.1,0.5)*0.45
+  +clamp(roe??0.1,-0.1,0.6)*0.22+clamp(fcfConversion??0.7,-0.5,1.5)*0.09
+  -clamp(Math.max(leverage??0,0)*0.018,0,0.09)-growthVolatility*0.35-marginVolatility*0.3,0,0.45);
+ const multipleHaircut=clamp(0.18-quality*0.28,0.05,0.18);
+ return{revenueLatest,marketCap,cagr,recentGrowth,latestGrowth,priorGrowth,acceleration,
+  growthRates,growthVolatility,margins,marginTrend,marginVolatility,latestMargin,
+  capexRatios,daRatios,capexTrend,daTrend,latestCapexPct,medianCapexPct,capexExpansion,capexToDa,
+  fcfConversion,fcfConversionReported,ebitdaLatest,netDebt,grossDebt,leverage,debtToEquity,
+  interestCoverage,roe,roic,maturity,sectorLabel,sectorRisk,beta,betaProxy,riskFreeRate,
+  equityRiskPremium,costEquity,creditSpread,costDebtPreTax,costDebtAfterTax,taxRate,taxRates,
+  equityWeight,debtWeight,wacc,terminalGrowth,wcPct,wcReported,dividendPayout,payoutReported,
+  quality,multipleHaircut};
+}
+
+export function deriveAssumptions(h,horizonInput=1){
+ // h: arrays oldest..newest, USD m. Company-specific, evidence based.
+ const hp=horizonProfile(typeof horizonInput==='object'&&horizonInput!==null?horizonInput.horizon:horizonInput);
+ const horizon=hp.horizon;
+ const f=companyFactorProfile(h);
+ const rev=(h.revenue||[]).filter(v=>_finite(v)&&v>0),n=rev.length;
+ const growthRange=f.growthRates.length?[Math.min(...f.growthRates),Math.max(...f.growthRates)]:null;
+ const baseGrowth=clamp(hp.recentWeight*f.recentGrowth+(1-hp.recentWeight)*f.cagr,-0.05,0.35);
+ // Company-specific growth adjustments, each shown in the factor table.
+ const accelAdj=clamp(f.acceleration*0.18,-0.02,0.02)*(horizon===1?1:0.6);
+ const expansionAdj=clamp(f.capexExpansion*0.012,-0.008,0.015)*((f.fcfConversion??0.7)>0.5?1:0.5);
+ const leverageAdj=f.leverage!=null&&f.leverage>3?-0.01:f.leverage!=null&&f.leverage>2?-0.005:0;
+ const sizeAdj=-f.maturity*0.006;
+ const volatilityAdj=-clamp(f.growthVolatility*0.06,0,0.012);
+ const marginTrendAdj=clamp(f.marginTrend*0.25,-0.008,0.008);
+ const companyGrowth=clamp(baseGrowth+accelAdj+expansionAdj+leverageAdj+sizeAdj+volatilityAdj+marginTrendAdj,-0.05,0.35);
+ let growth=companyGrowth+(f.terminalGrowth-companyGrowth)*hp.growthFade;
  if(growthRange&&horizon===1)growth=clamp(growth,growthRange[0],growthRange[1]);
- const growthEvidenceRange=growthRange?[Math.min(growthRange[0],growth),growthRange[1]]:null;
- // Missing filing values stay missing. In particular null depreciation or
- // capex must never become a 0% historical ratio.
- const ratio=(arr,i,allowNegative=false)=>{
-  const v=arr?.[i],r=h.revenue?.[i];
-  if(!finite(v)||!finite(r)||r<=0)return null;
-  if(!allowNegative&&v<=0)return null;
-  return v/r;
- };
- const margins=(h.ebit||[]).map((_,i)=>ratio(h.ebit,i,true)).filter(v=>v!=null);
+ const growthEvidenceRange=growthRange?[Math.min(growthRange[0],growth),Math.max(growthRange[1],growth)]:null;
+ const margins=f.margins;
  const w=margins.map((_,i)=>Math.pow(1.8,i));
- let margin=margins.length?margins.reduce((a,b,i)=>a+b*w[i],0)/w.reduce((a,b)=>a+b,0):0.15;
- const longRunMargin=margins.length?margins.reduce((a,b)=>a+b,0)/margins.length:margin;
- const recentMargin=margin;
- margin=recentMargin+(longRunMargin-recentMargin)*hp.marginMeanReversion;
+ const recentMargin=margins.length?margins.reduce((a,b,i)=>a+b*w[i],0)/w.reduce((a,b)=>a+b,0):0.15;
+ const longRunMargin=margins.length?_avg(margins):recentMargin;
+ // Margin follows this company's trend near term, then mean-reverts.
+ const trendMargin=recentMargin+clamp(f.marginTrend,-0.03,0.03)*(horizon===1?0.7:0.35);
+ const scaleAdj=clamp((f.latestGrowth||0)*0.03,-0.005,0.01);
+ const capexDrag=-clamp(Math.max(f.capexExpansion,0)*0.008,0,0.01);
+ let margin=trendMargin+(longRunMargin-trendMargin)*hp.marginMeanReversion+scaleAdj+capexDrag;
  if(margins.length)margin=clamp(margin,Math.min(...margins),Math.max(...margins));
- const tax=finite(h.taxRate)?h.taxRate:0.21;
- const eps=h.eps?.at(-1), ebitda=(h.ebit?.at(-1)||0)+(finite(h.da?.at(-1))?h.da.at(-1):0);
- const mcap=h.price&&h.shares?h.price*h.shares:null;
- const ownPe=eps>0&&h.price?clamp(h.price/eps*0.9,5,60):20;
- const ownEvEbitda=mcap&&ebitda>0?clamp((mcap+(h.netDebt||0))/ebitda*0.9,4,40):15;
- const ownEvSales=mcap&&rev.length?clamp((mcap+(h.netDebt||0))/rev[n-1]*0.9,0.5,15):3;
- const ownPb=mcap&&h.equity>0?clamp(mcap/h.equity*0.9,0.5,20):2;
+ const tax=f.taxRate;
+ const eps=h.eps?.at(-1),ebitda=f.ebitdaLatest,mcap=f.marketCap;
+ const keep=1-f.multipleHaircut;
+ const ownPe=eps>0&&h.price?clamp(h.price/eps*keep,5,60):20;
+ const ownEvEbitda=mcap&&ebitda>0?clamp((mcap+f.netDebt)/ebitda*keep,4,40):15;
+ const ownEvSales=mcap&&rev.length?clamp((mcap+f.netDebt)/rev[n-1]*keep,0.5,15):3;
+ const ownPb=mcap&&h.equity>0?clamp(mcap/h.equity*keep,0.5,20):2;
  const adjMultiple=v=>+(v*hp.multipleFactor).toFixed(4);
- const capexRatios=(h.capex||[]).map((_,i)=>ratio(h.capex,i)).filter(v=>v!=null);
- const sortedCapex=[...capexRatios].sort((a,b)=>a-b);
- const medianCapexPct=sortedCapex.length?sortedCapex[Math.floor(sortedCapex.length/2)]:0.04;
- const daRatios=(h.da||[]).map((_,i)=>ratio(h.da,i)).filter(v=>v!=null);
- // Use the latest reported depreciation ratio. If the latest filing value is
- // missing, daRatios simply ends at the last reported year. The selected
- // value is always inside the reported range, never clamped outside it.
- const daPct=daRatios.length?daRatios.at(-1):0.03;
- let capexPct=medianCapexPct+(daPct-medianCapexPct)*hp.capexToDepreciation;
- // As with growth, long-horizon capex converging to depreciation can sit
- // below the lowest reported capex year; extend the evidence range to the
- // converged value rather than clamping the convergence away.
+ const capexRatios=f.capexRatios,daRatios=f.daRatios;
+ const medianCapexPct=f.medianCapexPct??0.04;
+ const daPct=daRatios.length?clamp(daRatios.at(-1)+f.daTrend*0.5,Math.min(...daRatios),Math.max(...daRatios)):0.03;
+ const capexBase=clamp(medianCapexPct+clamp(f.capexTrend,-0.02,0.02)*0.7
+  +clamp(f.latestGrowth,0,0.25)*0.02,-0.0,0.3);
+ let capexPct=capexBase+(daPct-capexBase)*hp.capexToDepreciation;
  const capexEvidenceRange=capexRatios.length?[Math.min(Math.min(...capexRatios),capexPct),Math.max(Math.max(...capexRatios),capexPct)]:null;
- const multipleRange=(adjusted,own)=>[+(adjusted*0.8333).toFixed(4),+(own/0.9).toFixed(4)];
+ const multipleRange=(adjusted,own)=>[+(adjusted*0.8333).toFixed(4),+(own/keep).toFixed(4)];
  const hb=txt=>` Horizon basis (${hp.label}): ${txt}`;
+ const signed=v=>(v>=0?'+':'')+(v*100).toFixed(1)+'pp';
+ const growthFactors=[
+  _factor('Revenue trend',`CAGR ${_p(f.cagr)}, recent 2y ${_p(f.recentGrowth)}, latest year ${_p(f.latestGrowth)}`,`Blended base ${_p(baseGrowth)}`),
+  _factor('Acceleration',`Latest growth vs prior average ${signed(f.acceleration)}`,`${signed(accelAdj)} to growth`),
+  _factor('Expansion capex',`Latest capex/revenue ${_p(f.latestCapexPct)} vs median ${_p(f.medianCapexPct)}, capex/D&A ${_x(f.capexToDa)}`,`${signed(expansionAdj)} to growth`),
+  _factor('FCF conversion',`${f.fcfConversionReported?'Reported FCF':'Proxy FCF'} / net income ${_x(f.fcfConversion)}`,(f.fcfConversion??0.7)>0.5?'Expansion is cash-backed, full credit':'Weak conversion, expansion credit halved'),
+  _factor('Size and maturity',`Revenue USD ${f.revenueLatest?Math.round(f.revenueLatest).toLocaleString('en-US'):'n/a'}m, maturity ${(f.maturity*100).toFixed(0)}%`,`${signed(sizeAdj)} size drag`),
+  _factor('Leverage',`Net debt/EBITDA ${_x(f.leverage)}`,leverageAdj?`${signed(leverageAdj)} for leverage above 2x`:'No leverage drag'),
+  _factor('Growth volatility',`Std dev of reported growth ${_p(f.growthVolatility)}`,`${signed(volatilityAdj)} uncertainty haircut`),
+  _factor('Margin trend',`EBIT margin slope ${signed(f.marginTrend)} a year`,`${signed(marginTrendAdj)} operating leverage signal`)];
+ const marginFactors=[
+  _factor('Margin history',`Recent weighted ${_p(recentMargin)}, long-run ${_p(longRunMargin)}, range ${margins.length?_p(Math.min(...margins))+' to '+_p(Math.max(...margins)):'not reported'}`,'Anchors selected margin inside reported range'),
+  _factor('Margin trend',`Slope ${signed(f.marginTrend)} a year, volatility ${_p(f.marginVolatility)}`,horizon===1?'Near-term margin follows trend':'Trend fades into mean reversion'),
+  _factor('Scale',`Latest revenue growth ${_p(f.latestGrowth)}`,`${signed(scaleAdj)} scale effect`),
+  _factor('Expansion cost',`Capex expansion vs median ${signed(f.capexExpansion)}`,`${signed(capexDrag)} near-term margin drag`)];
+ const capexFactors=[
+  _factor('Capex intensity trend',`Median ${_p(medianCapexPct)}, latest ${_p(f.latestCapexPct)}, slope ${signed(f.capexTrend)} a year`,'Selected capex follows this company trend, not sector average'),
+  _factor('Expansion phase',`Capex/D&A ${_x(f.capexToDa)}`,f.capexToDa>1.3?'Investing above depreciation, expansion phase':'Capex near depreciation, maintenance phase'),
+  _factor('Growth link',`Latest revenue growth ${_p(f.latestGrowth)}`,'Faster growth needs more capex intensity')];
+ const waccFactors=[
+  _factor('Beta',f.betaProxy?`Beta proxy ${_x(f.beta)} from sector (${f.sectorLabel}), leverage, volatility, size and quality. Not a market beta.`:`Market beta supplied ${_x(f.beta)}`,`Cost of equity ${_p(f.costEquity)} by CAPM`),
+  _factor('CAPM inputs',`Risk-free ${_p(f.riskFreeRate)}, equity risk premium ${_p(f.equityRiskPremium)}`,'Disclosed starting inputs, analyst can replace'),
+  _factor('Leverage',`Net debt/EBITDA ${_x(f.leverage)}, debt/equity ${_x(f.debtToEquity)}, interest cover ${_x(f.interestCoverage)}`,`Credit spread ${_p(f.creditSpread)}, after-tax cost of debt ${_p(f.costDebtAfterTax)}`),
+  _factor('Capital structure',`Equity weight ${_p(f.equityWeight)}, debt weight ${_p(f.debtWeight)} at market cap and gross debt`,'WACC weights are this company structure'),
+  _factor('Quality',`ROE ${_p(f.roe)}, ROIC ${_p(f.roic)}, FCF conversion ${_x(f.fcfConversion)}`,'Stronger quality lowers beta proxy')];
+ const multipleFactors=ownLabel=>[
+  _factor('Own current multiple',ownLabel,'Starting point is where this stock trades, not a sector generic'),
+  _factor('Quality haircut',`Quality score ${f.quality.toFixed(2)} from growth ${_p(f.recentGrowth)}, margin ${_p(f.latestMargin)}, ROE ${_p(f.roe)}, FCF conversion ${_x(f.fcfConversion)}`,`Haircut ${_p(f.multipleHaircut)} instead of a fixed 10%`),
+  _factor('Risk',`Leverage ${_x(f.leverage)}, growth volatility ${_p(f.growthVolatility)}`,'Higher leverage or volatility widens the haircut')];
+ const common={horizon,horizonBasis:hp.basis};
  return{
-  growth:{value:+growth.toFixed(4),evidence:`Revenue CAGR ${(cagr*100).toFixed(1)}% over ${n} years, recent 2y ${(recent*100).toFixed(1)}%.`+hb(horizon===1?`near-term growth weights recent years most (${Math.round(hp.recentWeight*100)}% recent, ${Math.round((1-hp.recentWeight)*100)}% full-history CAGR), no fade yet.`:`growth is faded ${Math.round(hp.growthFade*100)}% of the way from the blended ${(baseGrowth*100).toFixed(1)}% toward 2.5% terminal growth, so a ${horizon}-year target does not extrapolate near-term growth.`),confidence:horizonConfidence(n>=5?'Medium':'Low',horizon),range:growthEvidenceRange,horizon,horizonBasis:hp.basis},
-  ebitMargin:{value:+margin.toFixed(4),evidence:`Recency weighted EBIT margin over ${margins.length} years is ${(recentMargin*100).toFixed(1)}%, long-run average is ${(longRunMargin*100).toFixed(1)}%. Range ${margins.length?(Math.min(...margins)*100).toFixed(1):'n/a'}% to ${margins.length?(Math.max(...margins)*100).toFixed(1):'n/a'}%.`+hb(horizon===1?'near-term margin follows the recent reported margin.':`margin is mean-reverted ${Math.round(hp.marginMeanReversion*100)}% of the way from the recent margin toward the long-run average.`),confidence:horizonConfidence(margins.length>=5?'Medium':'Low',horizon),range:margins.length?[Math.min(...margins),Math.max(...margins)]:null,horizon,horizonBasis:hp.basis},
-  taxRate:{value:tax,evidence:'Latest effective rate where reported, otherwise US statutory starting point. Analyst to confirm.'+hb('tax rate is held at the reported or statutory rate at every horizon.'),confidence:'Low',range:[Math.max(0,tax-0.05),Math.min(0.4,tax+0.05)],horizon,horizonBasis:hp.basis},
-  capexPct:{value:+capexPct.toFixed(4),evidence:(capexRatios.length?`Median capex to revenue over reported years is ${(medianCapexPct*100).toFixed(1)}%, depreciation is ${(daPct*100).toFixed(1)}% of revenue. A one year investment spike is not held forever.`:'Capex was not reported in the filing history used here, so a low-confidence starting point is used and disclosed.')+hb(horizon===1?'near-term capex stays at the reported median intensity.':`capex intensity is moved ${Math.round(hp.capexToDepreciation*100)}% of the way toward depreciation, the steady state a ${horizon}-year forecast should approach.`),confidence:horizonConfidence(capexRatios.length?'Medium':'Low',horizon),range:capexEvidenceRange,horizon,horizonBasis:hp.basis},
-  daPct:{value:+daPct.toFixed(4),evidence:(daRatios.length?'Latest reported depreciation and amortisation to revenue. Missing filing years are excluded, not treated as zero.':'Depreciation was not reported in the filing history used here, so a low-confidence starting point is used and disclosed. It is not presented as a historical ratio.')+hb('depreciation intensity is held stable; capex converges toward it over longer horizons.'),confidence:horizonConfidence(daRatios.length?'Medium':'Low',horizon),range:daRatios.length?[Math.min(...daRatios),Math.max(...daRatios)]:null,horizon,horizonBasis:hp.basis},
-  wcPct:{value:0.02,evidence:'Working capital investment as share of revenue increase. Confirm from cash flow statement.'+hb('working capital intensity is held stable at every horizon.'),confidence:'Low',range:[0,0.05],horizon,horizonBasis:hp.basis},
-  wacc:{value:0.09,evidence:'Starting point only. Build from CAPM: risk free rate plus beta times equity risk premium, then target capital structure.'+hb('WACC is deliberately held stable across horizons. A longer target is not made to look better by lowering the discount rate; only confidence falls.'),confidence:'Low',range:[0.07,0.11],horizon,horizonBasis:hp.basis},
-  costEquity:{value:0.10,evidence:'CAPM starting point. Analyst sets beta and risk free rate.'+hb('cost of equity is held stable across horizons, like WACC.'),confidence:'Low',range:[0.08,0.12],horizon,horizonBasis:hp.basis},
-  terminalGrowth:{value:0.025,evidence:'Below long run nominal GDP and below WACC.'+hb(horizon===1?'terminal growth matters less for a 1-year target, which is driven by near-term estimates and multiples.':`growth and margin fade toward this terminal rate over the ${horizon}-year horizon.`),confidence:horizonConfidence('Medium',horizon),range:[0.015,0.03],horizon,horizonBasis:hp.basis},
-  exitMultiple:{value:+adjMultiple(ownEvEbitda).toFixed(1),evidence:'Company own current EV/EBITDA at market price, 10% haircut for cross-check. Not a peer median, replace with sourced peers when available.'+hb(horizon===1?'near-term multiple stays close to where the stock trades today.':`multiple is normalised to ${Math.round(hp.multipleFactor*100)}% of the current own multiple, because today's multiple should not be assumed to hold for ${horizon} years.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownEvEbitda),ownEvEbitda),horizon,horizonBasis:hp.basis},
-  peMultiple:{value:+adjMultiple(ownPe).toFixed(1),evidence:'Company own current P/E at market price, 10% haircut. Generic 20x would undervalue high multiple compounders. Replace with sourced peer median when available.'+hb(horizon===1?'near-term P/E stays close to where the stock trades today.':`P/E is normalised to ${Math.round(hp.multipleFactor*100)}% of the current own P/E over the ${horizon}-year horizon.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownPe),ownPe),horizon,horizonBasis:hp.basis},
-  pbMultiple:{value:+adjMultiple(ownPb).toFixed(2),evidence:'Company own current P/B, 10% haircut. Replace with sourced peer median when available.'+hb(horizon===1?'near-term P/B stays close to today.':`P/B is normalised to ${Math.round(hp.multipleFactor*100)}% of the current own P/B.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownPb),ownPb),horizon,horizonBasis:hp.basis},
-  evSalesMultiple:{value:+adjMultiple(ownEvSales).toFixed(2),evidence:'Company own current EV/Sales, 10% haircut. Replace with sourced peer median when available.'+hb(horizon===1?'near-term EV/Sales stays close to today.':`EV/Sales is normalised to ${Math.round(hp.multipleFactor*100)}% of the current own multiple.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownEvSales),ownEvSales),horizon,horizonBasis:hp.basis},
-  dividendPayout:{value:0.3,evidence:'Share of net income paid as dividends. Confirm from filing.'+hb('payout is held stable; confirm against the filing at any horizon.'),confidence:'Low',range:[0.1,0.6],horizon,horizonBasis:hp.basis}};
+  growth:{value:+growth.toFixed(4),factors:growthFactors,evidence:`Company-specific growth: CAGR ${_p(f.cagr)} over ${n} years, recent 2y ${_p(f.recentGrowth)}, acceleration ${signed(f.acceleration)}, expansion capex and size/leverage/volatility adjustments give ${_p(companyGrowth)} before horizon fade.`+hb(horizon===1?`near-term growth weights recent years most (${Math.round(hp.recentWeight*100)}% recent), with company factor adjustments.`:`growth is faded ${Math.round(hp.growthFade*100)}% of the way from company growth ${_p(companyGrowth)} toward terminal growth ${_p(f.terminalGrowth)}.`),confidence:horizonConfidence(n>=5?'Medium':'Low',horizon),range:growthEvidenceRange,...common},
+  ebitMargin:{value:+margin.toFixed(4),factors:marginFactors,evidence:`Company margin: recent weighted ${_p(recentMargin)}, long-run ${_p(longRunMargin)}, trend ${signed(f.marginTrend)} a year.`+hb(horizon===1?'near-term margin follows this company trend and scale.':`margin is mean-reverted ${Math.round(hp.marginMeanReversion*100)}% toward the long-run average.`),confidence:horizonConfidence(margins.length>=5?'Medium':'Low',horizon),range:margins.length?[Math.min(...margins),Math.max(...margins)]:null,...common},
+  taxRate:{value:+tax.toFixed(4),factors:[_factor('Effective tax',f.taxRates.length?`Reported tax/pre-tax median ${_p(tax)}`:'Tax expense not reported, statutory starting point used','Company rate where reported, otherwise disclosed fallback')],evidence:(f.taxRates.length?'Median reported effective tax rate from filing.':'Latest effective rate not reported, US statutory starting point. Analyst to confirm.')+hb('tax rate held at company reported or statutory rate.'),confidence:f.taxRates.length?'Medium':'Low',range:[Math.max(0,tax-0.05),Math.min(0.4,tax+0.05)],...common},
+  capexPct:{value:+capexPct.toFixed(4),factors:capexFactors,evidence:(capexRatios.length?`Company capex: median ${_p(medianCapexPct)}, latest ${_p(f.latestCapexPct)}, trend ${signed(f.capexTrend)} a year, depreciation ${_p(daPct)}.`:'Capex was not reported in the filing history used here, so a low-confidence starting point is used and disclosed.')+hb(horizon===1?'near-term capex follows reported intensity and trend.':`capex intensity moves ${Math.round(hp.capexToDepreciation*100)}% toward depreciation.`),confidence:horizonConfidence(capexRatios.length?'Medium':'Low',horizon),range:capexEvidenceRange,...common},
+  daPct:{value:+daPct.toFixed(4),factors:[_factor('Depreciation trend',daRatios.length?`Latest ${_p(daRatios.at(-1))}, slope ${signed(f.daTrend)} a year`:'Depreciation not reported','Selected inside reported range where available')],evidence:(daRatios.length?'Latest reported depreciation and amortisation to revenue, trend adjusted inside reported range. Missing filing years are excluded, not treated as zero.':'Depreciation was not reported in the filing history used here, so a low-confidence starting point is used and disclosed. It is not presented as a historical ratio.')+hb('depreciation intensity held stable; capex converges toward it.'),confidence:horizonConfidence(daRatios.length?'Medium':'Low',horizon),range:daRatios.length?[Math.min(...daRatios),Math.max(...daRatios)]:null,...common},
+  wcPct:{value:+f.wcPct.toFixed(4),factors:[_factor('Working capital',f.wcReported?'Reported working-capital change per revenue increase':'Not reported, proxy from FCF conversion and capex expansion',f.wcReported?'Company reported intensity':'Labelled proxy, analyst to confirm from cash-flow statement')],evidence:(f.wcReported?'Median reported working-capital investment per unit of revenue increase.':'Working capital not reported in the data used here. Proxy from this company FCF conversion and capex expansion. Confirm from cash flow statement.')+hb('working capital intensity held stable.'),confidence:f.wcReported?'Medium':'Low',range:[0,Math.max(0.05,f.wcPct+0.02)],...common},
+  wacc:{value:+f.wacc.toFixed(4),factors:waccFactors,evidence:`Company WACC build: ${f.betaProxy?'beta proxy':'market beta'} ${_x(f.beta)}, cost of equity ${_p(f.costEquity)}, after-tax cost of debt ${_p(f.costDebtAfterTax)}, equity weight ${_p(f.equityWeight)}.`+hb('WACC is held stable across horizons for this company. A longer target is not flattered by lowering the discount rate; only confidence falls.'),confidence:'Low',range:[Math.max(0.04,f.wacc-0.015),Math.min(0.16,f.wacc+0.015)],...common},
+  costEquity:{value:+f.costEquity.toFixed(4),factors:waccFactors.slice(0,2),evidence:`CAPM: risk-free ${_p(f.riskFreeRate)} plus ${f.betaProxy?'beta proxy':'beta'} ${_x(f.beta)} times equity risk premium ${_p(f.equityRiskPremium)}.`+hb('cost of equity held stable across horizons, like WACC.'),confidence:'Low',range:[Math.max(0.04,f.costEquity-0.015),Math.min(0.18,f.costEquity+0.015)],...common},
+  terminalGrowth:{value:+f.terminalGrowth.toFixed(4),factors:[_factor('Maturity and sector',`Revenue maturity ${(f.maturity*100).toFixed(0)}%, sector ${f.sectorLabel}, recent growth ${_p(f.recentGrowth)}`,'Larger, mature companies get lower terminal growth')],evidence:`Company terminal growth ${_p(f.terminalGrowth)} from size, maturity, sector and recent growth, below WACC.`+hb(horizon===1?'terminal growth matters less for a 1-year target.':`growth fades toward this company terminal rate over ${horizon} years.`),confidence:horizonConfidence('Medium',horizon),range:[Math.max(0.008,f.terminalGrowth-0.007),Math.min(0.035,f.terminalGrowth+0.007)],...common},
+  exitMultiple:{value:+adjMultiple(ownEvEbitda).toFixed(1),factors:multipleFactors(`Own EV/EBITDA before haircut ${_x(mcap&&ebitda>0?(mcap+f.netDebt)/ebitda:null)}`),evidence:`Company own current EV/EBITDA at market price, quality haircut ${_p(f.multipleHaircut)}. Not a peer median, replace with sourced peers when available.`+hb(horizon===1?'near-term multiple stays close to where the stock trades today.':`multiple normalised to ${Math.round(hp.multipleFactor*100)}% of current own multiple.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownEvEbitda),ownEvEbitda),...common},
+  peMultiple:{value:+adjMultiple(ownPe).toFixed(1),factors:multipleFactors(`Own P/E before haircut ${_x(eps>0&&h.price?h.price/eps:null)}`),evidence:`Company own current P/E at market price, quality haircut ${_p(f.multipleHaircut)}. Generic 20x would ignore this company growth, margin and ROE. Replace with sourced peer median when available.`+hb(horizon===1?'near-term P/E stays close to where the stock trades today.':`P/E normalised to ${Math.round(hp.multipleFactor*100)}% of current own P/E.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownPe),ownPe),...common},
+  pbMultiple:{value:+adjMultiple(ownPb).toFixed(2),factors:multipleFactors(`Own P/B before haircut ${_x(mcap&&h.equity>0?mcap/h.equity:null)}, ROE ${_p(f.roe)}`),evidence:`Company own current P/B, quality haircut ${_p(f.multipleHaircut)}. Replace with sourced peer median when available.`+hb(horizon===1?'near-term P/B stays close to today.':`P/B normalised to ${Math.round(hp.multipleFactor*100)}% of current own P/B.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownPb),ownPb),...common},
+  evSalesMultiple:{value:+adjMultiple(ownEvSales).toFixed(2),factors:multipleFactors(`Own EV/Sales before haircut ${_x(mcap&&rev.length?(mcap+f.netDebt)/rev[n-1]:null)}`),evidence:`Company own current EV/Sales, quality haircut ${_p(f.multipleHaircut)}. Replace with sourced peer median when available.`+hb(horizon===1?'near-term EV/Sales stays close to today.':`EV/Sales normalised to ${Math.round(hp.multipleFactor*100)}% of current own multiple.`),confidence:horizonConfidence('Medium',horizon),range:multipleRange(adjMultiple(ownEvSales),ownEvSales),...common},
+  dividendPayout:{value:+f.dividendPayout.toFixed(4),factors:[_factor('Dividend history',f.payoutReported?`Reported dividends/net income median ${_p(f.dividendPayout)}`:'Dividends not reported in data used here',f.payoutReported?'Company payout history':'Low-confidence placeholder, confirm from filing')],evidence:(f.payoutReported?'Median reported dividend payout from filing history.':'Share of net income paid as dividends not reported here. Confirm from filing.')+hb('payout held stable; confirm against filing.'),confidence:f.payoutReported?'Medium':'Low',range:[0,Math.min(0.9,Math.max(0.6,f.dividendPayout+0.2))],...common}};
 }
 
 // Re-derive agent assumptions for a new horizon, preserving analyst-set

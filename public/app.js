@@ -189,6 +189,12 @@ window.pick=async(cik,ticker,name)=>{
  applied=false;
  renderWork(rec);
 };
+function factorTableHtml(a){
+ if(!a?.factors?.length)return'';
+ return`<details class="factor-details"><summary>Company factors behind this assumption</summary>
+ <table><tr><th>Factor</th><th>This company</th><th>Effect</th></tr>
+ ${a.factors.map(f=>`<tr><td>${esc(f.factor)}</td><td>${esc(f.observation)}</td><td>${esc(f.effect)}</td></tr>`).join('')}</table></details>`;
+}
 function aVals(){const o={};for(const k in assump)o[k]=assump[k].value;return o;}
 function renderWork(rec){
  ensureWorkShell();
@@ -213,7 +219,7 @@ function renderWork(rec){
  <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
  <div class="card"><h2>3. Assumptions, evidence based</h2>
- <p class="small">Agent assumptions adjust automatically to the selected timeframe: 1 year uses recent growth, margin and current multiples, while 5 to 10 years fade growth toward terminal growth, mean-revert margin, move capex toward depreciation, normalise multiples, keep WACC stable and widen the scenario band at lower confidence. They are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it stays exactly as entered when the timeframe changes, and QC can block the report if it fails. Reset returns to agent assumptions for the selected timeframe.</p>
+ <p class="small">Agent assumptions are company-specific, derived from this company's revenue acceleration, margin and capex trends, FCF conversion, leverage, ROE, size and SIC, not sector averages. Two companies in the same industry will not get the same growth, margin, WACC or multiples unless their evidence is truly the same. Open the factor table under any assumption to see why. They also adjust automatically to the selected timeframe: 1 year uses recent growth, margin and current multiples, while 5 to 10 years fade growth toward terminal growth, mean-revert margin, move capex toward depreciation, normalise multiples, keep WACC stable and widen the scenario band at lower confidence. They are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it stays exactly as entered when the timeframe changes, and QC can block the report if it fails. Reset returns to agent assumptions for the selected timeframe.</p>
  <p id="horizonBasis" class="small"><b>${esc(horizonProfile(horizon).label)} basis:</b> ${esc(horizonProfile(horizon).basis)} ${esc(horizonProfile(horizon).confidenceNote)}</p>
  <p><button class="secondary" onclick="resetAgentAssumptions()">Reset to agent assumptions</button> <span id="manualMsg" class="small"></span></p>
  <div id="livePreview" class="live-preview" aria-live="polite"></div>
@@ -221,6 +227,7 @@ function renderWork(rec){
   <div class="assumption-head"><label for="slider-${k}"><b>${esc(cfg.label)}</b></label>
   <span id="assumpVal-${k}" class="assumption-value">${formatAssumption(k,a.value)}</span></div>
   <p class="small" id="assumpEvidence-${k}">${esc(a.evidence)} Confidence: ${a.confidence}.</p>
+  <div id="assumpFactors-${k}">${factorTableHtml(a)}</div>
   <div class="slider-row">
    <input id="slider-${k}" class="slider" type="range" min="${cfg.min}" max="${cfg.max}" step="${cfg.step}" value="${a.value}"
     oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} slider">
@@ -260,11 +267,12 @@ window.setHorizon=v=>{
   const hp=horizonProfile(horizon),basisEl=el('horizonBasis');
   if(basisEl)basisEl.innerHTML=`<b>${esc(hp.label)} basis:</b> ${esc(hp.basis)} ${esc(hp.confidenceNote)}`;
   for(const k in assump){
-   const a=assump[k],slider=el('slider-'+k),input=el('assump-'+k),valLabel=el('assumpVal-'+k),ev=el('assumpEvidence-'+k);
+   const a=assump[k],slider=el('slider-'+k),input=el('assump-'+k),valLabel=el('assumpVal-'+k),ev=el('assumpEvidence-'+k),factorsEl=el('assumpFactors-'+k);
    if(slider){const cfg=sliderRange(k,a.value);slider.min=cfg.min;slider.max=cfg.max;slider.value=a.value;}
    if(input)input.value=a.value;
    if(valLabel)valLabel.textContent=formatAssumption(k,a.value);
    if(ev)ev.textContent=a.evidence+' Confidence: '+a.confidence+'.';
+   if(factorsEl)factorsEl.innerHTML=factorTableHtml(a);
   }
  }
  updateLiveTarget();
@@ -400,6 +408,10 @@ window.generate=()=>{
  <p>Terminal value is ${pct(v.tvShare)} of enterprise value. Ratings use 12-month total return bands: Buy above 15%, Hold from -5% to 15%, Sell below -5%. Longer horizons show total and annualised return.</p>
  <p><b>Timeframe basis (${horizon} year):</b> ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)} Bear and bull cases use growth ${pct(prepared.scenarioDeltas.growthDelta)} and margin ${pct(prepared.scenarioDeltas.marginDelta)} either side of base, a band that widens with the horizon. Assumption evidence in the workspace shows the horizon basis for each input.</p>
  ${reconciliationHtml}
+ <h3>Company factor table by assumption</h3>
+ <p class="small">Each agent assumption is derived from this company's own filing history. Beta is labelled as a proxy where no market beta is connected, and multiples start from this stock's own current multiple with a quality haircut, not a sector generic.</p>
+ <table><tr><th>Assumption</th><th>Value used</th><th>Company factors</th></tr>
+ ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')}</td></tr>`).join('')}</table>
  <h2>3. Estimates and financial summary</h2>
  <h3>Historical financials, USD m</h3>
  <table><tr><th>USD m</th>${company.years.map(y=>`<th>${y}</th>`).join('')}</tr>
