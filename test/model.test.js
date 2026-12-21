@@ -1,0 +1,16 @@
+import test from 'node:test';import assert from 'node:assert';
+import{recommend,deriveAssumptions,valueCompany}from'../public/model.js';
+test('bank recommendation',()=>{assert.ok(recommend('National Commercial Banks').ids.includes('residual'));});
+test('deterministic valuation',()=>{
+ const c={revenue:[100,110,121],ebit:[20,22,24],netIncome:[14,15,17],da:[3,3,3],capex:[4,4,4],shares:10,price:30,netDebt:20,equity:80,eps:[1.4,1.5,1.7],roe:.2};
+ const a={};for(const k in deriveAssumptions(c))a[k]=deriveAssumptions(c)[k].value;
+ const sel=[{id:'dcf-fcff',weight:60},{id:'pe',weight:40}];
+ assert.equal(valueCompany(c,a,sel,1).target,valueCompany(c,a,sel,1).target);
+ assert.ok(valueCompany(c,a,sel,5).target>valueCompany(c,a,sel,1).target);
+});
+test('fcfe only respected',()=>{
+ const c={revenue:[100,110],ebit:[20,22],netIncome:[14,15],da:[3,3],capex:[4,4],shares:10,price:30,netDebt:20,equity:80,eps:[1.4,1.5]};
+ const a={};for(const k in deriveAssumptions(c))a[k]=deriveAssumptions(c)[k].value;
+ const v=valueCompany(c,a,[{id:'dcf-fcfe',weight:100}],1);
+ assert.deepEqual(v.used,['dcf-fcfe']);
+});
