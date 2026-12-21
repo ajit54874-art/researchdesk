@@ -1,4 +1,5 @@
 import{MODELS,recommend,deriveAssumptions,applyHorizonAssumptions,horizonProfile,valueCompany,prepareReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
+import{downloadReportPptx}from'./pptx.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 const el=id=>document.getElementById(id);
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
@@ -143,6 +144,7 @@ window.openSavedReport=async(id)=>{
    ${generatedSnapshot?.company?'<button class="secondary" onclick="restoreSavedInputs()">Restore inputs</button>':''}
    <button data-save-report onclick="saveReport()">Save changes</button>
    <button class="secondary" onclick="window.print()">Download or print PDF</button>
+   <button class="secondary" onclick="downloadPptx()">Download PPT</button>
    <button class="secondary" onclick="deleteSavedReport('${r.id}')">Delete</button>
   </div><p id="saveMsg" class="small"></p></div>
   <div id="report">${r.reportHtml}</div>`;
@@ -318,6 +320,7 @@ function reportControlsHtml(){
  return`<div id="controls" class="actions no-print">
  <button data-save-report onclick="saveReport()">${currentSavedId?'Save changes':'Save report'}</button>
  <button class="secondary" onclick="window.print()">Download or print PDF</button>
+ <button class="secondary" onclick="downloadPptx()">Download PPT</button>
  <button class="secondary" onclick="showLibrary()">My saved reports</button>
  </div><p id="saveMsg" class="small no-print"></p>`;
 }
@@ -347,6 +350,27 @@ window.saveReport=async()=>{
   if(msg)msg.textContent='Save failed: '+e.message;
   else alert('Save failed: '+e.message);
  }
+};
+window.downloadPptx=()=>{
+ const s=generatedSnapshot;
+ if(!s?.company){alert('Generate a report first, then download the PPT.');return;}
+ try{
+  let ppt=s.ppt;
+  if(!ppt){
+   // Older saved report: rebuild the same fixed-template data from its
+   // saved inputs through the normal QC and reconciliation path.
+   const vals={};for(const k in s.assump)vals[k]=s.assump[k].value;
+   const prepared=prepareReport({company:s.company,assumptions:s.assump,values:vals,
+    selected:s.selected.filter(x=>x.on),horizon:s.horizon,audience:s.audience,manualKeys:s.manualKeys||[]});
+   if(!prepared.qc.ok)throw new Error('Saved inputs no longer pass QC. Restore inputs, check assumptions and regenerate before downloading PPT.');
+   ppt={vals:prepared.values,assumptions:prepared.assumptions,valuation:prepared.valuation,bear:prepared.bear,bull:prepared.bull};
+   s.ppt=ppt;s.horizonProfile=prepared.horizonProfile;s.reconciliation=prepared.reconciliation;
+  }
+  downloadReportPptx({company:s.company,audience:s.audience,horizon:s.horizon,rating:s.rating,
+   selected:s.selected.filter(x=>x.on),vals:ppt.vals,assumptions:ppt.assumptions,
+   valuation:ppt.valuation,bear:ppt.bear,bull:ppt.bull,
+   horizonProfile:s.horizonProfile,reconciliation:s.reconciliation});
+ }catch(e){alert('PPT download failed: '+e.message);}
 };
 window.generate=()=>{
  if(!applied){alert('Click Apply selection first. Your exact ticks will be locked.');return;}
@@ -388,6 +412,7 @@ window.generate=()=>{
  currentSavedId=null;
  generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
   manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),horizonProfile:cloneJson(prepared.horizonProfile),scenarioDeltas:cloneJson(prepared.scenarioDeltas),
+  ppt:{vals:cloneJson(vals),assumptions:cloneJson(prepared.assumptions),valuation:cloneJson(v),bear:cloneJson(bear),bull:cloneJson(bull)},
   rec:cloneJson(window._rec||recommend(company.sector,company.sic)),rating,price:company.price,target:v.target,
   title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
  el('report').innerHTML=qcFlags+`<article id="generatedReport" class="report" contenteditable="true">
