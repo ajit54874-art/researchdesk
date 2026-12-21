@@ -44,10 +44,19 @@ for(const audience of['sell','buy']){
   const files=unzipNames(bytes);
   for(const part of['[Content_Types].xml','_rels/.rels','ppt/presentation.xml',
    'ppt/slideMasters/slideMaster1.xml','ppt/slideLayouts/slideLayout1.xml','ppt/theme/theme1.xml',
-   'docProps/core.xml','docProps/app.xml'])assert.ok(files.has(part),part);
+   'docProps/core.xml','docProps/app.xml','ppt/tableStyles.xml'])assert.ok(files.has(part),part);
   const slideParts=[...files.keys()].filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n));
   assert.equal(slideParts.length,10);
   const all=[...files.values()].join('\n');
+  // PowerPoint strictness regressions (LibreOffice tolerated all of these):
+  assert.ok(!all.includes('spcAft="'),'spcAft must be an element, not an attribute');
+  assert.match(all,/<a:spcAft><a:spcPts val="\d+"\/><\/a:spcAft>/);
+  assert.match(files.get('ppt/slides/slide4.xml'),/<p:graphicFrame>[\s\S]*?<p:xfrm><a:off /,'table transform must be p:xfrm');
+  const frame=files.get('ppt/slides/slide4.xml').match(/<p:graphicFrame>[\s\S]*?<\/p:graphicFrame>/)[0];
+  assert.ok(!frame.includes('<a:xfrm>'),'no a:xfrm in graphicFrame');
+  assert.match(all,/<a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>\{5C22544A-7EE6-4342-B048-85BDC9FD1C3A\}<\/a:tableStyleId><\/a:tblPr>/);
+  assert.match(all,/<a:tcPr[^>]*><a:lnB>/,'tcPr borders must come before fill');
+  assert.ok(!/<a:tcPr[^>]*><a:solidFill>/.test(all),'no fill before lnB in tcPr');
   assert.ok(!all.includes('\u2014'),'no em dash in PPTX');
   assert.match(files.get('ppt/slides/slide1.xml'),/AMAZON COM INC \(AMZN\)/);
   assert.match(files.get('ppt/slides/slide4.xml'),/Football field/);
