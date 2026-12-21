@@ -521,7 +521,8 @@ export function qcReport({company:c,assumptions:assump,values:a,selected:sel,hor
   if(!finite(v.pv)||v.pv<=0)fail('Model value per share is missing or not positive.','Check shares, net debt, cash flow and selected models before generating.');
   if(!finite(v.target)||v.target<=0)fail('Target price is missing or not positive.','Fix valuation inputs. A negative or blank target must never reach the cover.');
   if(v.sanity||(c&&finite(c.price)&&finite(v.pv)&&Math.abs(v.pv/c.price-1)>0.4))fail('Target sanity check failed: model value is more than 40% from market price.','Reconcile growth, margin, capex, WACC and multiples against market-implied expectations in writing, or correct the assumptions. Do not publish this target yet.');
-  if(finite(v.tvShare)&&(v.tvShare<0||v.tvShare>1))fail('Terminal value share is impossible.','Check terminal growth, WACC and final-year free cash flow.');
+  if(finite(v.tvShare)&&v.tvShare<0)fail('Terminal value share is impossible.','Check terminal growth, WACC and final-year free cash flow.');
+  else if(finite(v.tvShare)&&v.tvShare>1)warn('Terminal value is over 100% of enterprise value because forecast-period free cash flow has negative present value.','Show sensitivity and explain the investment phase: capex and working capital above near-term cash generation.');
   else if(finite(v.tvShare)&&v.tvShare>0.85)warn('Terminal value is over 85% of enterprise value.','Show sensitivity and explain why near-term cash flow contributes so little.');
   if(!finite(v.impliedGrowth))fail('Reverse DCF implied growth is missing.','Check price and DCF inputs. The report must explain the gap to market expectations.');
  }
