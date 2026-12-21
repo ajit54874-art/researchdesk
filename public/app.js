@@ -27,6 +27,7 @@ window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',bo
  token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){document.getElementById('msg').textContent=e.message;}};
 window.signup=async()=>{try{const d=await api('/api/auth/signup',{method:'POST',body:JSON.stringify({name:document.getElementById('name').value,email:document.getElementById('email2').value,password:document.getElementById('pw2').value,ownerCode:document.getElementById('owner').value})});
  alert(d.message);}catch(e){alert(e.message);}};
+window.goHome=()=>homeView();
 window.showUsers=async()=>{const users=await api('/api/users');
  app.innerHTML=`<div class="card"><h1>Users</h1><p class="small">Pending badge in the header is the notification. Email notification needs an email service.</p>
  <table><tr><th>Name</th><th>Email</th><th>Status</th><th>Action</th></tr>
@@ -35,7 +36,7 @@ window.showUsers=async()=>{const users=await api('/api/users');
  <button class="secondary" onclick="setStatus('${u.id}','suspended')">Suspend</button>
  <button class="secondary" onclick="setStatus('${u.id}','rejected')">Reject</button>
  <button class="secondary" onclick="setStatus('${u.id}','remove')">Remove</button></td></tr>`).join('')}</table>
- <p><button onclick="boot()">Back</button></p></div>`;};
+ <p><button onclick="goHome()">Back to search</button></p></div>`;};
 window.setStatus=async(id,status)=>{await api('/api/users/status',{method:'POST',body:JSON.stringify({id,status})});boot();};
 function searchCardHtml(){
  return`<div class="card"><h1>1. Search and select company</h1>
