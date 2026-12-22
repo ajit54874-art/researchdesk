@@ -6,7 +6,7 @@
 // fails are recorded with reports:[] and keep the labelled vendor path.
 import {writeFileSync} from 'node:fs';
 import {INDIA_ANNUAL_REPORTS,fetchAnnualReportPdf,buildIndiaFinancials,
- mergeAnnualReports} from '../src/worker.js';
+ mergeAnnualReports,expectedIndiaReportYear} from '../src/worker.js';
 
 const UA={'user-agent':'Mozilla/5.0'};
 async function crumb(){
@@ -110,12 +110,19 @@ const out={};let next=0;
 const todo=syms.filter(sym=>{
  const prev=previous[sym];
  const want=INDIA_ANNUAL_REPORTS[sym][1].length;
+ const wantYear=Math.max(...INDIA_ANNUAL_REPORTS[sym][1].map(r=>r[0]));
+ const haveYear=Math.max(0,...(prev?.reports||[]).map(r=>r.year||0));
  const sane=!prev?.crossCheck?.annualRevenue||!prev?.crossCheck?.vendorRevenue||
   (prev.crossCheck.annualRevenue/prev.crossCheck.vendorRevenue>0.35&&
    prev.crossCheck.annualRevenue/prev.crossCheck.vendorRevenue<2.8);
- if(prev?.fin&&prev.reports?.length>=want&&prev.crossCheck?.ok&&sane){out[sym]=prev;return false;}
+ if(prev?.fin&&prev.reports?.length>=want&&haveYear>=wantYear&&prev.crossCheck?.ok&&sane){out[sym]=prev;return false;}
  return true;});
 console.log('Reusing',syms.length-todo.length,'complete entries; rebuilding',todo.length);
+const indexLatest=Math.max(...syms.map(sym=>Math.max(...INDIA_ANNUAL_REPORTS[sym][1].map(r=>r[0]))));
+const dueYear=expectedIndiaReportYear();
+if(indexLatest<dueYear)console.log(`WARNING: embedded annual-report index ends FY${indexLatest} but FY${dueYear} is due. `+
+ 'The live Worker auto-discovers new reports into D1, but refresh INDIA_ANNUAL_REPORTS in src/worker.js '+
+ 'with the new BSE filing names so the static snapshot also rolls forward.');
 async function lane(){while(next<todo.length){const sym=todo[next++];
  const [k,val]=await buildOne(sym);out[k]=val;}}
 await Promise.all([lane(),lane(),lane(),lane()]);
