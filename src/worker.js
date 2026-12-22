@@ -772,8 +772,10 @@ export function parseAnnualReport(lines,reportYear){
    for(const o of sec)if(o!==l&&o.page===l.page&&Math.abs((o.y??0)-(l.y??0))<=4&&
      (o.side===l.side||numericLine(o.text)))
     nums=nums.concat(lineNumbers(o.text));
-   if(nums.length<2&&sec[i+1]&&numericLine(sec[i+1].text))
+   if(nums.length<2&&sec[i+1]&&(numericLine(sec[i+1].text)||(/^\d/.test(sec[i+1].text.trim())&&lineNumbers(sec[i+1].text).length>=2&&sec[i+1].text.length<70)))
     nums=nums.concat(lineNumbers(sec[i+1].text));
+   if(nums.length<2&&sec[i+1]&&/^\(?refer to note/i.test(sec[i+1].text.trim())&&sec[i+2]&&numericLine(sec[i+2].text))
+    nums=nums.concat(lineNumbers(sec[i+2].text));
    if(nums.length>=2)hits.push([nums.at(-2),nums.at(-1)]);
    else if(nums.length===1)hits.push([nums[0],null]);
   });
@@ -789,8 +791,8 @@ export function parseAnnualReport(lines,reportYear){
  put('financeCosts',valuesFor(pl,[/^finance costs?\b/,/^interest expended\b/]));
  put('operatingExpenses',valuesFor(pl,[/^operating expenses\b/]));
  put('provisions',valuesFor(pl,[/^provisions and contingencies\b/]));
- put('da',valuesFor(pl,[/^depreciation.*(amortisation|amortization|depletion|expense)/,/^depreciation and amortisation\b/]));
- if(!F.da)put('da',valuesFor(cf,[/^depreciation on fixed assets\b/,/^depreciation and amortisation\b/]),cfScale);
+ put('da',valuesFor(pl,[/^depreciation.*(amortisation|amortization|depletion|expense)/,/^depreciation and amorti[sz]ation\b/]));
+ if(!F.da)put('da',valuesFor(cf,[/^depreciation on fixed assets\b/,/^depreciation and amorti[sz]ation\b/]),cfScale);
  put('pretaxIncome',valuesFor(pl,[/^profit before tax\b/,/^profit before share of profit/,/^profit before exceptional/]));
  put('taxExpense',valuesFor(pl,[/^total tax expense\b/,/^tax expense\b/]));
  if(!F.taxExpense){
@@ -839,7 +841,7 @@ export function parseAnnualReport(lines,reportYear){
   if(cap&&res)put('equity',[cap[0]+res[0]+(min?.[0]||0),cap[1]!=null?cap[1]+res[1]+(min?.[1]||0):null],bsScale);
  }
  put('minorities',valuesFor(bs,[/^non-controlling interests?\b/,/^minority interest\b/]),bsScale);
- put('cfo',valuesFor(cf,[/net cash.*from operating activities/,/net cash flows? from operating/]),cfScale);
+ put('cfo',valuesFor(cf,[/net cash.*(from|by) operating activities/,/net cash flows? from operating/]),cfScale);
  const capexPair=valuesFor(cf,[/purchase of property,? plant/,/expenditure (for|on) property/,/purchase of fixed assets/,
   /payments? for (purchase of )?property/,/^capital expenditure\b/]);
  if(capexPair)put('capex',capexPair.map(v=>v==null?null:Math.abs(v)),cfScale);
@@ -1079,51 +1081,124 @@ export function mergeAnnualReports(fin,reports){
  }
  return fin;
 }
+// Embedded BSE annual-report index for major listings, harvested
+// 2026-12-22. api.bseindia.com discovery is Akamai-blocked from
+// Cloudflare egress, but the AttachHis PDF host is reachable, so the
+// worker fetches these filing PDFs directly with no API call. Refresh
+// yearly when new annual reports are filed; companies not listed here
+// still try API discovery and fall back to the labelled vendor summary.
+export const INDIA_ANNUAL_REPORTS={
+ 'RELIANCE':['500325',[[2026,'cc08294f-ec68-4f15-aaa4-c14a3c4bdfb2.pdf','2026-05-28'],[2024,'d473280d-1c2b-4037-8ff9-dfbb82aa2c7e.pdf','2024-08-07']]],
+ 'TCS':['532540',[[2026,'ad42e748-d73c-4c79-8c52-bcf1b1399bc1.pdf','2026-05-15'],[2024,'d57e49b6-fd89-4fa8-b591-4f590100db1e.pdf','2024-05-09']]],
+ 'HDFCBANK':['500180',[[2026,'7d621500-082a-4342-b98d-ba677d3890c5.pdf','2026-07-11'],[2024,'2160dea5-d49e-4409-83a4-c2b111a3bd12.pdf','2024-07-18']]],
+ 'INFY':['500209',[[2026,'089c483b-7ab1-476a-8314-45bca94336f2.pdf','2026-05-30'],[2024,'25cc7fbc-154b-4463-928d-c95f2d8c5c9c.pdf','2024-06-03']]],
+ 'SBIN':['500112',[[2026,'faa17496-838f-432d-a39f-32d82156799c.pdf','2026-05-27'],[2024,'0e236470-9427-43c7-93e9-c8eb61bb1f72.pdf','2024-05-27']]],
+ 'ITC':['500875',[[2026,'590b42ae-15c9-44cf-be69-e58053128a6b.pdf','2026-06-26'],[2024,'f0d1e906-3c13-4993-ad06-e04ad1d3edf9.pdf','2024-06-28']]],
+ 'HINDUNILVR':['500696',[[2026,'881493e4-75af-4a7f-8c64-9d0886e63f1d.pdf','2026-06-02'],[2024,'02d8d87d-90ce-4191-8b3f-4167267aee8a.pdf','2024-05-22']]],
+ 'BHARTIARTL':['532454',[[2026,'f8f6a174-8601-4747-9d0d-bd6b85fe53fc.pdf','2026-07-11'],[2024,'f345c17e-4d3c-4347-ad15-54a33f8aab05.pdf','2024-07-29']]],
+ 'LT':['500510',[[2026,'825f9859-e7f2-4e90-8583-01a38850f795.pdf','2026-05-14'],[2024,'b59765b4-ed42-48bd-afad-7caa4417d85d.pdf','2024-06-11']]],
+ 'MARUTI':['532500',[[2026,'09d38ee6-9c30-4892-b483-8d7c34697a7a.pdf','2026-08-08'],[2024,'4b14c577-1d8d-4eb0-a79e-f94640af8a67.pdf','2024-08-04']]],
+ 'SUNPHARMA':['524715',[[2026,'cb65dea5-416a-4f98-95e2-0b58761b7442.pdf','2026-07-06'],[2024,'a1e3c7fc-c47e-4ce8-ad92-b4affd2a9cf8.pdf','2024-07-08']]],
+ 'TITAN':['500114',[[2026,'1e85b157-d3b6-44c8-ab75-4776048dab00.pdf','2026-07-03'],[2024,'6b841ec3-461e-4368-8fb9-d95df5065e11.pdf','2024-06-18']]],
+ 'ASIANPAINT':['500820',[[2026,'aeefecce-2626-4370-9455-c7c6dd94d670.pdf','2026-06-12'],[2024,'218b2e64-6a82-4ecf-8d19-f92bd77518c7.pdf','2024-05-31']]],
+ 'NTPC':['532555',[[2026,'dbc69766-f1e1-4ecc-9fa9-7599477167db.pdf','2026-08-04'],[2024,'39e0cfa7-a5b9-4ef4-9802-ba4248ad306d.pdf','2024-08-06']]],
+ 'POWERGRID':['532898',[[2026,'5bfc82cf-cf35-4f6d-9d47-c00b6583a3bc.pdf','2026-07-29'],[2024,'80d2fc91-a7ad-4085-bc5c-117a7a63b0c6.pdf','2024-07-31']]],
+ 'ICICIBANK':['532174',[[2026,'01c30537-c969-4503-bbae-a07d51eb09a5.pdf','2026-07-18'],[2024,'9d5f21fd-9b1e-42e5-a48b-84d2623f293c.pdf','2024-08-05']]],
+ 'KOTAKBANK':['500247',[[2026,'c1b719fb-23e9-4cb8-b303-720eb0e31cc4.pdf','2026-07-10']]],
+ 'AXISBANK':['532215',[[2026,'854bc96b-9951-492e-ad95-d44fcc856195.pdf','2026-06-25'],[2024,'93457ea2-9cfe-4d6c-98ec-12e62c07ff0b.pdf','2024-06-28']]],
+ 'BAJFINANCE':['500034',[[2026,'a2357f0b-2828-4790-8a02-61064bd1929b.pdf','2026-07-07'],[2024,'23ae9a75-9bfa-49c2-89e4-5e1ee7a20f8c.pdf','2024-06-26']]],
+ 'HCLTECH':['532281',[[2026,'4bc45f66-7fb5-4fab-a87a-b32321b63059.pdf','2026-07-20'],[2024,'ea5d9753-2bef-4e01-a344-51e7f5506153.pdf','2024-07-22']]],
+ 'WIPRO':['507685',[[2026,'d4ffaa08-a47a-487b-b136-eb4f26c1bace.pdf','2026-06-22'],[2024,'53cec073-5278-4dcd-9066-2fd101023af5.pdf','2024-06-24']]],
+ 'ULTRACEMCO':['532538',[[2026,'1551898a-ebd8-40be-960b-1b16f0a1af60.pdf','2026-07-24'],[2024,'954d56a4-0b0e-405d-b877-e7696fef9fb8.pdf','2024-07-22']]],
+ 'ONGC':['500312',[[2026,'a521f688-6bf3-465c-8f05-b20ed08b2f32.pdf','2026-08-07'],[2024,'50731a2f-416a-4c07-ab51-3359757f7d22.pdf','2024-08-07']]],
+ 'ADANIENT':['512599',[[2026,'a859a404-0859-451c-b8aa-f163631188c3.pdf','2026-05-29'],[2024,'045307f4-4c12-4e61-9764-d48b84c5b233.pdf','2024-05-29']]],
+ 'ADANIPORTS':['532921',[[2026,'aaa81a60-9ae5-42c6-870c-2abb13d032bb.pdf','2026-05-29'],[2024,'c3aba93e-4577-41bf-9623-f711be83882b.pdf','2024-05-28']]],
+ 'COALINDIA':['533278',[[2026,'0a545232-5986-454c-b936-70e14712b84e.pdf','2026-08-07'],[2024,'ecb5c7db-530d-4a07-a38f-392f0007f2a1.pdf','2024-07-27']]],
+ 'JSWSTEEL':['500228',[[2026,'e44105ed-fc16-4d0a-a1a1-4521dc30b148.pdf','2026-07-02'],[2024,'b5fea484-29c2-448d-9799-749e51d6527a.pdf','2024-07-04']]],
+ 'TATASTEEL':['500470',[[2026,'eb836c3a-cf5f-427d-bc71-e368d5861e02.pdf','2026-06-03'],[2024,'4259054b-0c8e-4eaf-950a-56b318b34256.pdf','2024-06-22']]],
+ 'M&M':['500520',[[2026,'44de8025-5ba1-4dfd-b7ef-ed83aa31bd7e.pdf','2026-07-04'],[2024,'09ee6a86-fe09-444c-baf3-b7e68b0775ee.pdf','2024-06-29']]],
+ 'BAJAJFINSV':['532978',[[2026,'10f5cbe1-4794-4934-9219-da6586f3fe74.pdf','2026-07-08'],[2024,'a5a72b88-dcc6-45a3-8a32-ae88079475ff.pdf','2024-06-27']]],
+ 'NESTLEIND':['500790',[[2026,'65cd4ca1-41a5-4526-b920-66b4133a4e5a.pdf','2026-06-05'],[2024,'9e88129a-3672-4a4b-b840-a88568c49369.pdf','2024-06-15']]],
+ 'TECHM':['532755',[[2026,'758bed2c-792d-434f-a326-118a8b4e7989.pdf','2026-06-23'],[2024,'a0b3b3ad-6137-48e4-8df8-7c3fa9303540.pdf','2024-06-27']]],
+ 'GRASIM':['500300',[[2026,'cb984eea-0f01-4339-9cf9-b1946e60f65a.pdf','2026-07-16'],[2024,'75634dc7-b3e7-4ad8-8a6e-9fdb0197c4af.pdf','2024-07-19']]],
+ 'CIPLA':['500087',[[2026,'4070b137-2a68-4790-8821-268ff7c4e408.pdf','2026-06-01'],[2024,'9ec11f08-4ca3-4060-8cd4-2cfad0af4959.pdf','2024-07-26']]],
+ 'DRREDDY':['500124',[[2026,'b4d586a3-1dea-4aca-9bdc-143fa8564ad1.pdf','2026-06-30'],[2024,'cb3e5286-9df0-4e11-a250-fa17688f8266.pdf','2024-07-02']]],
+ 'EICHERMOT':['505200',[[2026,'d17e4c7d-5ef6-4135-b0f3-cc7bb1ca7f09.pdf','2026-07-25'],[2024,'717238ca-0a65-4a34-9441-893ddeea9f2f.pdf','2024-07-30']]],
+ 'HEROMOTOCO':['500182',[[2026,'b80c703d-600d-472b-a18c-9565f6f780a7.pdf','2026-07-10'],[2024,'b3adbb03-7068-4761-b1ea-81b5bcfe115a.pdf','2024-07-19']]],
+ 'BPCL':['500547',[[2026,'bc601ffe-f7af-421d-a32e-d6c2ea3f4454.pdf','2026-08-03'],[2024,'4d4ca9ca-9768-442e-828b-ba49f2d2da27.pdf','2024-08-08']]],
+ 'IOC':['530965',[[2026,'1f26d8d3-83d0-402f-87d1-8c9aad405031.pdf','2026-08-07'],[2024,'24a0940c-fa5a-4e36-a404-9dab3637ea0c.pdf','2024-07-18']]],
+ 'APOLLOHOSP':['508869',[[2026,'df740957-5277-4434-9808-189da93447aa.pdf','2026-08-28'],[2024,'93fc23fd-104c-47e7-bfc9-cf91d3d41e33.pdf','2024-08-08']]],
+ 'BRITANNIA':['500825',[[2026,'d92eccd5-0a82-4722-a751-da1d0998a0b8.pdf','2026-07-16'],[2024,'5b904266-80e1-442f-add1-8c004ebd137c.pdf','2024-07-19']]],
+ 'DIVISLAB':['532488',[[2026,'a68beb9a-758d-439e-b787-ae8dd268c4f2.pdf','2026-07-15'],[2024,'c99c2f71-c746-4a3b-9315-e12353fa03f5.pdf','2024-07-15']]],
+ 'TATACONSUM':['500800',[[2026,'9065880b-665c-4296-8e23-cea7822e2668.pdf','2026-05-17'],[2024,'166b0feb-ff2c-484f-a942-74fbf8053121.pdf','2024-05-21']]],
+ 'SBILIFE':['540719',[[2026,'14b49afc-218e-4be7-8bce-e5fb86f2a632.pdf','2026-07-23'],[2024,'9824f5d8-ab84-42fc-b139-98d0a0ecd789.pdf','2024-08-03']]],
+ 'HDFCLIFE':['540777',[[2026,'87058873-f32d-4ce7-af23-5b6fc65815e1.pdf','2026-06-24'],[2024,'2f629b99-2387-483c-8557-8aa62eeb1b06.pdf','2024-06-22']]],
+ 'SHRIRAMFIN':['511218',[[2026,'281fe009-9bb2-4e56-864b-f6a00da8725c.pdf','2026-06-17'],[2024,'9e44b9fd-94ff-462a-9c40-9a31e848929d.pdf','2024-07-06']]],
+ 'BEL':['500049',[[2026,'fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf','2026-08-05'],[2024,'84ee8750-2309-4fd7-98eb-3d60ca6ecfc6.pdf','2024-08-05']]],
+ 'TRENT':['500251',[[2026,'c3f6fa4a-3c51-453e-b634-3c3ef98f7361.pdf','2026-05-30'],[2024,'c7330ad5-ba82-4673-baaa-b39af9c47c87.pdf','2024-05-18']]],
+ 'VEDL':['500295',[[2026,'3725606c-05f5-40b2-b122-55c0a6e7bdd1.pdf','2026-06-19'],[2024,'d4d3e3bc-fe5a-4184-b181-b5455d60f11a.pdf','2024-06-18']]],
+};
 const annualReportCache=new Map();
-async function indiaAnnualReports(symbol,fin){
- const base=symbol.replace(/\.(NS|BO)$/,'');
- if(annualReportCache.has(base))return annualReportCache.get(base);
- const out=[];
+async function fetchAnnualReportPdf(row,scrip){
+ const file=row.file.replace(/\.pdf\.pdf$/,'.pdf');
+ const url='https://www.bseindia.com/xml-data/corpfiling/AttachHis/'+file;
  try{
-  const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
-   {headers:BSE_HEADERS}).then(r=>r.text());
-  // Entries: liclick('500325','Reliance Industries Ltd') with the symbol in
-  // <strong>RELIANCE</strong>. Match the exact symbol so RELIANCE does not
-  // resolve to Reliance Infrastructure.
-  let scrip=/^\d{5,6}$/.test(base)?base:null; // BSE-only numeric ticker is the scrip code
-  for(const m of html.matchAll(/liclick\\?'(\d+)'[\s\S]{0,300}?<strong>([^<]+)<\/strong>/g))
-   if(m[2].trim().toUpperCase()===base){scrip=m[1];break;}
-  if(!scrip)scrip=html.match(/liclick\\?'(\d+)'/)?.[1]||null;
-  if(scrip){
-   fin.bseCode=scrip;
-   const list=await fetch('https://api.bseindia.com/BseIndiaAPI/api/AnnualReport/w?scripcode='+scrip,
-    {headers:BSE_HEADERS}).then(r=>r.json()).catch(()=>null);
-   const rows=(list?.Table||[]).map(r=>({year:+r.year,file:String(r.file_name||'').replace(/\\/g,''),
-     filed:(r.dt_tm||'').slice(0,10)}))
-    .filter(r=>r.year&&r.file.endsWith('.pdf')||r.file.endsWith('.pdf.pdf'))
-    .sort((a,b)=>b.year-a.year);
-   const byYear=new Map();
-   for(const r of rows)if(!byYear.has(r.year))byYear.set(r.year,r);
-   const years=[...byYear.keys()].sort((a,b)=>b-a);
-   const wanted=[years[0],years.find(y=>y===years[0]-2)].filter(Boolean);
-   for(const y of wanted){
-    const row=byYear.get(y);
-    const file=row.file.replace(/\.pdf\.pdf$/,'.pdf');
-    const url='https://www.bseindia.com/xml-data/corpfiling/AttachHis/'+file;
-    try{
-     const res=await fetch(url,{headers:{'User-Agent':BSE_HEADERS['User-Agent'],Referer:'https://www.bseindia.com/'},signal:AbortSignal.timeout(25000)});
-     if(!res.ok)continue;
-     const bytes=new Uint8Array(await res.arrayBuffer());
-     if(bytes.length<10000||bytes.length>30e6)continue;
-     const lines=pdfLines(await extractPdfPages(bytes));
-     const parsed=parseAnnualReport(lines,y);
-     if(parsed)out.push({year:y,url,filed:row.filed,scrip,parsed});
-     if(!out.length)break; // latest report unreadable, do not fetch more
-    }catch(e){/* vendor fallback stays labelled */}
+  const res=await fetch(url,{headers:{'User-Agent':BSE_HEADERS['User-Agent'],Referer:'https://www.bseindia.com/'},
+   signal:AbortSignal.timeout(25000)});
+  if(!res.ok)return null;
+  const bytes=new Uint8Array(await res.arrayBuffer());
+  if(bytes.length<10000||bytes.length>30e6)return null;
+  const parsed=parseAnnualReport(pdfLines(await extractPdfPages(bytes)),row.year);
+  return parsed?{year:row.year,url,filed:row.filed,scrip,parsed}:null;
+ }catch(e){return null;}
+}
+export async function indiaAnnualReports(symbol,fin={}){
+ const base=symbol.replace(/\.(NS|BO)$/i,'').toUpperCase();
+ if(annualReportCache.has(base))return annualReportCache.get(base);
+ let out=[];
+ // 1) Embedded index: direct AttachHis PDF fetch, no BSE API call, so
+ //    Cloudflare egress blocking api.bseindia.com cannot break majors.
+ const embedded=INDIA_ANNUAL_REPORTS[base]||
+  Object.values(INDIA_ANNUAL_REPORTS).find(v=>v[0]===base); // BSE-only numeric ticker
+ if(embedded){
+  fin.bseCode=embedded[0];
+  const rows=embedded[1].map(([year,file,filed])=>({year,file,filed}));
+  const got=await Promise.all(rows.map(r=>fetchAnnualReportPdf(r,embedded[0])));
+  out=got.filter(Boolean).sort((a,b)=>b.year-a.year);
+ }
+ // 2) API discovery for companies outside the embedded index (works
+ //    where egress is not blocked; vendor fallback stays labelled).
+ if(!out.length){
+  try{
+   const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
+    {headers:BSE_HEADERS,signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.text():'');
+   // Entries are JSON-escaped HTML: liclick('500325',...) with the exact
+   // symbol in the span, <span><strong>RELIANCE</strong>. Match the span
+   // symbol so RELIANCE does not resolve to Reliance Infrastructure and
+   // MARUTI does not resolve to Maruti Global.
+   let scrip=/^\d{5,6}$/.test(base)?base:null;
+   for(const e of html.split('<li')){
+    const c=e.match(/liclick\('(\d+)'/),sym=e.match(/<span><strong>([^<]+)<\/strong>/);
+    if(c&&sym&&sym[1].trim().toUpperCase()===base){scrip=c[1];break;}
    }
-  }
- }catch(e){/* annual report is best effort, vendor fallback labelled */}
- annualReportCache.set(base,out);
+   if(scrip){
+    fin.bseCode=scrip;
+    const list=await fetch('https://api.bseindia.com/BseIndiaAPI/api/AnnualReport/w?scripcode='+scrip,
+     {headers:BSE_HEADERS,signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.json():null).catch(()=>null);
+    const rows=(list?.Table||[]).map(r=>({year:+r.year,
+      file:String(r.file_name||'').replace(/\\/g,''),filed:(r.dt_tm||'').slice(0,10)}))
+     .filter(r=>r.year&&/\.pdf(\.pdf)?$/.test(r.file))
+     .sort((a,b)=>b.year-a.year||b.filed.localeCompare(a.filed)); // revised filing wins
+    const byYear=new Map();
+    for(const r of rows)if(!byYear.has(r.year))byYear.set(r.year,r);
+    const years=[...byYear.keys()].sort((a,b)=>b-a);
+    const wanted=[years[0],years.find(y=>y===years[0]-2)].filter(Boolean).map(y=>byYear.get(y));
+    const got=await Promise.all(wanted.map(r=>fetchAnnualReportPdf(r,scrip)));
+    out=got.filter(Boolean).sort((a,b)=>b.year-a.year);
+   }
+  }catch(e){/* annual report is best effort, vendor fallback labelled */}
+ }
+ if(out.length)annualReportCache.set(base,out); // never cache a failure
  return out;
 }
 async function yahooCrumb(){
