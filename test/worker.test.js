@@ -450,14 +450,14 @@ test('parsed annual reports cache in D1 and later loads skip the PDF',async()=>{
  globalThis.fetch=async()=>{fetches++;return new Response(pdf.slice());};
  try{
   _resetAnnualReportMemoryCache();
-  const first=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000});
+  const first=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000,bypassStatic:true});
   assert.equal(first.length,2);
   assert.equal(first[0].parsed.fields.revenue[0],1000);
   assert.equal([...db.rows.values()].filter(r=>r.status==='parsed').length,2);
   const afterFirst=fetches;
   _resetAnnualReportMemoryCache(); // force D1 path, not memory
   globalThis.fetch=async()=>{fetches++;throw new Error('network down');};
-  const second=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000});
+  const second=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000,bypassStatic:true});
   assert.equal(second.length,2,'served from D1 cache');
   assert.equal(fetches,afterFirst,'no PDF fetch on cached load');
  }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
@@ -471,13 +471,13 @@ test('slow annual PDF is negative-cached so loads stop waiting on it',async()=>{
  try{
   _resetAnnualReportMemoryCache();
   const started=Date.now();
-  const out=await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600});
+  const out=await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600,bypassStatic:true});
   assert.deepEqual(out,[]);
   assert.ok(Date.now()-started<2500,'bounded by work budget');
   assert.ok([...db.rows.values()].some(r=>r.status==='failed'&&r.retry_after>Date.now()));
   const firstFile=fetched[0];
   _resetAnnualReportMemoryCache();
-  await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600});
+  await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600,bypassStatic:true});
   assert.ok(!fetched.slice(1).includes(firstFile),
    'negative-cached file is not refetched');
  }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
@@ -510,7 +510,7 @@ test('RELIANCE load returns vendor summary when annual PDF hangs',async()=>{
   _resetAnnualReportMemoryCache();
   const started=Date.now();
   const company=await indiaCompany('RELIANCE.NS',{},ctx,
-   {responseBudgetMs:300,workBudgetMs:700});
+   {responseBudgetMs:300,workBudgetMs:700,bypassStatic:true});
   const elapsed=Date.now()-started;
   assert.ok(elapsed<2500,'returned in '+elapsed+'ms, never hung');
   assert.equal(company.ticker,'RELIANCE.NS');
@@ -520,4 +520,65 @@ test('RELIANCE load returns vendor summary when annual PDF hangs',async()=>{
   assert.ok(background,'background parse handed to waitUntil');
   await background; // bounded work budget, then it settles
  }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
+});
+
+import {INDIA_STATIC,INDIA_STATIC_GENERATED_AT} from '../src/india-static.js';
+test('static India data covers every embedded company with sources',()=>{
+ assert.match(INDIA_STATIC_GENERATED_AT,/^\d{4}-\d{2}-\d{2}/);
+ for(const sym of Object.keys(INDIA_ANNUAL_REPORTS)){
+  const e=INDIA_STATIC[sym];
+  assert.ok(e,sym+' in static data');
+  assert.equal(e.scrip,INDIA_ANNUAL_REPORTS[sym][0]);
+  assert.ok(e.fin?.revenue?.length,sym+' vendor snapshot');
+  for(const r of e.reports){
+   assert.match(r.url,/bseindia\.com\/xml-data\/corpfiling\/AttachHis\/.+\.pdf$/);
+   assert.ok(r.parsed?.fields&&Object.keys(r.parsed.fields).length,sym+' parsed fields');
+  }
+ }
+ const majors=['RELIANCE','TCS','HDFCBANK','INFY'];
+ for(const sym of majors){
+  assert.ok(INDIA_STATIC[sym].reports.length,sym+' annual report pre-parsed');
+  assert.equal(INDIA_STATIC[sym].crossCheck?.ok,true,sym+' vendor cross-check');
+ }
+ assert.ok(INDIA_STATIC.RELIANCE.reports[0].parsed.fields.revenue[0]>1000000);
+});
+test('embedded India majors load from static data in under 1s, no PDF fetch',async()=>{
+ const realFetch=globalThis.fetch;
+ const fetched=[];
+ globalThis.fetch=(url)=>{
+  const u=String(url);fetched.push(u);
+  if(u.includes('bseindia.com')||u.includes('quoteSummary')||u.includes('getcrumb'))
+   return Promise.reject(new Error('must not fetch '+u));
+  if(u.includes('/chart/'))return Promise.resolve(Response.json({chart:{result:[{meta:
+   {regularMarketPrice:1234.5,fullExchangeName:'NSE'}}]}}));
+  return Promise.reject(new Error('unexpected '+u));
+ };
+ try{
+  for(const sym of ['RELIANCE','TCS','HDFCBANK','INFY']){
+   const started=Date.now();
+   const company=await indiaCompany(sym+'.NS',{});
+   const elapsed=Date.now()-started;
+   assert.ok(elapsed<1000,sym+' loaded in '+elapsed+'ms');
+   assert.equal(company.staticData,true);
+   assert.equal(company.price,1234.5,'live price');
+   assert.ok(company.revenue.at(-1)>0&&company.netIncome.at(-1)!=null,sym+' figures');
+   assert.ok(company.annualReport,sym+' annual report sourcing');
+   assert.ok(company.filings[0].url.includes('bseindia.com'),sym+' source link');
+   assert.equal(company.annualReportPending,undefined);
+  }
+  assert.ok(fetched.every(u=>u.includes('/chart/')),'only price fetched: '+fetched);
+ }finally{globalThis.fetch=realFetch;}
+});
+test('static India load stays under 1s even when price feed hangs',async()=>{
+ const realFetch=globalThis.fetch;
+ globalThis.fetch=()=>new Promise(()=>{}); // hangs, ignores abort
+ try{
+  const started=Date.now();
+  const company=await indiaCompany('RELIANCE.NS',{});
+  const elapsed=Date.now()-started;
+  assert.ok(elapsed<1000,'returned in '+elapsed+'ms');
+  assert.ok(company.price>0,'snapshot price fallback');
+  assert.match(company.priceSource,/Snapshot price/);
+  assert.ok(company.revenue.at(-1)>1000000,'annual report revenue present');
+ }finally{globalThis.fetch=realFetch;}
 });
