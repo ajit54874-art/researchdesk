@@ -93,3 +93,21 @@ test('five company types: sell/buy differ, shared facts match, PPT and PDF',()=>
   }
  }
 });
+
+test('every report table is wrapped and classified so none overflow',()=>{
+ for(const audience of['sell','buy']){
+  const{html}=report(audience);
+  const tables=html.match(/<table[^>]*>/g)||[];
+  assert.ok(tables.length>=5,audience+' tables '+tables.length);
+  for(const t of tables)assert.match(t,/class="(text-table|num-table)/,audience+' unclassified '+t);
+  assert.equal((html.match(/<div class="table-wrap"><table/g)||[]).length,tables.length,audience+' unwrapped table');
+  assert.equal((html.match(/<\/table><\/div>/g)||[]).length,tables.length,audience+' unclosed wrap');
+  assert.ok(html.includes('<table class="text-table"><colgroup>')||html.includes('text-table mixed-table'),audience+' text column widths');
+  const doc=buildPrintDocument(html,'overflow');
+  for(const css of['.table-wrap{max-width:100%;overflow:visible','table-layout:fixed','overflow-wrap:break-word','.num-table{table-layout:auto;min-width:0}','tr{page-break-inside:avoid}'])
+   assert.ok(doc.includes(css),'print css '+css);
+ }
+ const sell=report('sell').html;
+ assert.ok(sell.includes('<th>Argument</th><th>Claim</th><th>Evidence in fact pack</th><th>Financial impact</th>'));
+ assert.match(sell,/text-table"><colgroup><col style="width:16%"><col style="width:30%"><col style="width:30%"><col style="width:24%">/);
+});
