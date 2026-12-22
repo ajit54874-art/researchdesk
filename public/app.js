@@ -21,12 +21,12 @@ async function boot(){
 }
 window.logout=async()=>{await api('/api/auth/logout',{method:'POST'}).catch(()=>{});localStorage.removeItem('rd_token');location.reload();};
 function loginView(){
- app.innerHTML=`<div class="card"><h1>Sign in</h1><p class="small">No entry without a valid user id and password. New accounts need admin approval.</p>
+ app.innerHTML=`<div class="auth-grid"><div class="card auth-card"><p class="eyebrow">Institutional workspace</p><h1>Sign in</h1><p class="small">No entry without a valid user id and password. New accounts need admin approval.</p>
  <input id="email" placeholder="Email (user id)"><input id="pw" type="password" placeholder="Password">
  <button onclick="login()">Sign in</button><p id="msg" class="small"></p></div>
- <div class="card"><h2>Create account</h2><input id="name" placeholder="Full name"><input id="email2" placeholder="Email">
+ <div class="card auth-card"><p class="eyebrow">New analyst</p><h2>Create account</h2><input id="name" placeholder="Full name"><input id="email2" placeholder="Email">
  <input id="pw2" type="password" placeholder="Password, 8+ characters"><input id="owner" placeholder="Owner setup code, first account only">
- <button onclick="signup()">Create account</button></div>`;
+ <button onclick="signup()">Create account</button></div></div>`;
 }
 window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('pw').value})});
  token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){document.getElementById('msg').textContent=e.message;}};
@@ -44,7 +44,7 @@ window.showUsers=async()=>{const users=await api('/api/users');
  <p><button onclick="goHome()">Back to search</button></p></div>`;};
 window.setStatus=async(id,status)=>{await api('/api/users/status',{method:'POST',body:JSON.stringify({id,status})});boot();};
 function searchCardHtml(){
- return`<div class="card"><h1>1. Search and select company</h1>
+ return`<div class="card hero-card"><div class="steps" aria-label="Workflow"><span class="active">1 Company</span><span>2 Models</span><span>3 Assumptions</span><span>4 Report</span></div><p class="eyebrow">SEC EDGAR and BSE annual reports</p><h1>Search and select company</h1>
  <p class="small">US listed companies from SEC EDGAR filings, and Indian companies in INR crore from their published annual reports filed on BSE. One row per company, even if listed on both NSE and BSE. Search RELIANCE, TCS, HDFCBANK or MSFT.</p>
  <div class="actions">
   <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
@@ -58,7 +58,7 @@ function bindSearch(){
  const qEl=el('q'),resultsEl=el('results');if(!qEl||!resultsEl)return;
  qEl.oninput=async()=>{if(qEl.value.length<1){resultsEl.innerHTML='';return;}
   const d=await api('/api/search?q='+encodeURIComponent(qEl.value));
-  resultsEl.innerHTML=d.map(x=>`<div onclick="pick(${x.cik||'null'},'${x.ticker}','${esc(x.name).replaceAll("'","")}','${x.market||'US'}')"><b>${x.ticker.replace(/\.(NS|BO)$/,'')}</b> ${esc(x.name)} <span class="small">${esc(x.exchange||'')}</span></div>`).join('');};
+  resultsEl.innerHTML=d.map(x=>`<div class="result-row" onclick="pick(${x.cik||'null'},'${x.ticker}','${esc(x.name).replaceAll("'","")}','${x.market||'US'}')"><b>${x.ticker.replace(/\.(NS|BO)$/,'')}</b> ${esc(x.name)} <span class="small">${esc(x.exchange||'')}</span></div>`).join('');};
 }
 function ensureWorkShell(){
  if(el('work'))return;
@@ -185,7 +185,7 @@ window.pick=async(cik,ticker,name,market='US')=>{
  const qEl=el('q'),resultsEl=el('results'),workEl=el('work');
  if(qEl)qEl.value=name;
  if(resultsEl)resultsEl.innerHTML='';
- if(workEl)workEl.innerHTML=market==='IN'?'<p>Loading Indian annual financials in INR crore...</p>':'<p>Loading SEC EDGAR filings...</p>';
+ if(workEl)workEl.innerHTML=market==='IN'?'<p class="loading">Loading Indian annual financials in INR crore...</p>':'<p class="loading">Loading SEC EDGAR filings...</p>';
  company=await api(`/api/company?cik=${cik||''}&ticker=${encodeURIComponent(ticker)}&market=${market}`);
  assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;
@@ -213,25 +213,25 @@ function renderWork(rec){
   dq.derived?.length?'† Derived or estimated from reported figures, tap the figure for the formula.':'',
   dq.missing?.length?`Still not reported or calculable: ${dq.missing.join(', ')}.`:'',dq.basisChange?esc(dq.basisChange.note):'',dq.note?esc(dq.note):''].filter(Boolean).join(' ');
  el('work').innerHTML=`
- <h2>${esc(company.name)} (${company.ticker})</h2>
- <p class="small">${esc(company.sector)}${company.exchange?' | '+esc(company.exchange):''} | Price ${curSym()}${fmt(company.price)} (${esc(company.priceSource)}) | ${unitLabel()} unless per share. Tap any number for its source.</p>
+ <section class="company-panel"><div><p class="eyebrow">Selected company</p><h2>${esc(company.name)} <span>(${company.ticker})</span></h2></div><div class="price-chip"><span>Price</span><b>${curSym()}${fmt(company.price)}</b></div></section>
+ <p class="small company-meta">${esc(company.sector)}${company.exchange?' | '+esc(company.exchange):''} | Price ${curSym()}${fmt(company.price)} (${esc(company.priceSource)}) | ${unitLabel()} unless per share. Tap any number for its source.</p>
  ${dqNote?`<p class="small">${dqNote}</p>`:''}
- <table><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ <div class="table-wrap"><table class="financials"><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${fin('Revenue',company.revenue,'revenue')}${fin('EBIT',company.ebit,'ebit')}${fin('Net income',company.netIncome,'netIncome')}
- ${fin('Depreciation',company.da,'da')}${fin('Capex',company.capex,'capex')}</table>
- <div class="card"><h2>2. Valuation models and target timeline</h2>
+ ${fin('Depreciation',company.da,'da')}${fin('Capex',company.capex,'capex')}</table></div>
+ <div class="card section-card"><p class="eyebrow">Step 2</p><h2>Valuation models and target timeline</h2>
  <p class="small"><b>Recommended for this industry:</b> ${esc(rec.reason)}</p>
- ${MODELS.map(m=>{const s=selected.find(x=>x.id===m.id);return`<div class="row" style="align-items:center">
-  <label style="flex:3"><input type="checkbox" style="width:auto" ${s.on?'checked':''} onchange="toggleModel('${m.id}',this.checked)">
+ ${MODELS.map(m=>{const s=selected.find(x=>x.id===m.id);return`<div class="model-row ${s.on?'selected':''}">
+  <label><input type="checkbox" ${s.on?'checked':''} onchange="toggleModel('${m.id}',this.checked)">
   ${m.name} ${rec.ids.includes(m.id)?'<span class="badge">RECOMMENDED</span>':''}<br><span class="small">${m.use}</span></label>
-  <input style="flex:1" type="number" value="${s.weight}" oninput="setWeight('${m.id}',this.value)" aria-label="weight percent"></div>`;}).join('')}
+  <label class="weight-field"><span>Weight %</span><input type="number" value="${s.weight}" oninput="setWeight('${m.id}',this.value)" aria-label="weight percent"></label></div>`;}).join('')}
  <p id="wmsg" class="small"></p>
  <button onclick="applySelection()">Apply selection</button>
  <button class="secondary" onclick="replaceRecommended()">Replace with recommended set</button>
  <h3>Target timeline: <span id="hlab">${horizon} year</span></h3>
  <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
- <div class="card"><h2>3. Assumptions, evidence based</h2>
+ <div class="card section-card"><p class="eyebrow">Step 3</p><h2>Assumptions, evidence based</h2>
  <p class="small">Agent assumptions are company-specific, derived from this company's revenue acceleration, margin and capex trends, FCF conversion, leverage, ROE, size and SIC, not sector averages. Two companies in the same industry will not get the same growth, margin, WACC or multiples unless their evidence is truly the same. Open the factor table under any assumption to see why. They also adjust automatically to the selected timeframe: 1 year uses recent growth, margin and current multiples, while 5 to 10 years fade growth toward terminal growth, mean-revert margin, move capex toward depreciation, normalise multiples, keep WACC stable and widen the scenario band at lower confidence. They are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it stays exactly as entered when the timeframe changes, and QC can block the report if it fails. Reset returns to agent assumptions for the selected timeframe.</p>
  <p id="horizonBasis" class="small"><b>${esc(horizonProfile(horizon).label)} basis:</b> ${esc(horizonProfile(horizon).basis)} ${esc(horizonProfile(horizon).confidenceNote)}</p>
  <p><button class="secondary" onclick="resetAgentAssumptions()">Reset to agent assumptions</button> <span id="manualMsg" class="small"></span></p>
@@ -248,9 +248,9 @@ function renderWork(rec){
     oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} value">
   </div></div>`;}).join('')}
  </div>
- <div class="card" id="controls"><h2>4. Generate report, one click</h2>
- <div class="row"><button class="secondary" onclick="setAudience('sell')">Generate sell-side report</button>
- <button class="secondary" onclick="setAudience('buy')">Generate buy-side memo</button></div>
+ <div class="card section-card generate-card" id="controls"><p class="eyebrow">Step 4</p><h2>Generate report, one click</h2>
+ <div class="report-choices"><button class="sell-choice" onclick="setAudience('sell')"><b>Sell-side report</b><span>External clients. Rating, target, thesis, catalysts.</span></button>
+ <button class="buy-choice" onclick="setAudience('buy')"><b>Buy-side memo</b><span>Internal IC. Decision, sizing, kill criteria.</span></button></div>
  <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p>
  <h3>Scenario probabilities, editable, must total 100%</h3>
  <div class="row">${['bear','base','bull'].map(k=>`<label>${k[0].toUpperCase()+k.slice(1)} %<input type="number" min="0" max="100" step="1" value="${scenarioProbabilities[k]}" oninput="setScenarioProbability('${k}',this.value)"></label>`).join('')}</div>
