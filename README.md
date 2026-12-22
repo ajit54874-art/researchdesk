@@ -72,9 +72,16 @@ Every push to main then auto-deploys. For an existing deployment, run
 `migrations/0002_saved_reports.sql` and `migrations/0003_annual_report_cache.sql`
 against the remote D1 database before or with the code deploy. The Worker also
 creates both tables if they are missing, so nothing breaks if code lands first.
-India annual-report PDFs load under an 8 second response budget: after that the
-labelled vendor summary returns, the bounded background parse finishes into the
-D1 `annual_report_cache`, and the next load reads the parsed report from cache.
+India majors load instantly from pre-parsed static data (`src/india-static.js`):
+annual-report statements for the 49 embedded companies are parsed offline and
+shipped with the Worker, cross-checked against the vendor summary snapshot, so
+no PDF is downloaded or parsed at request time and only the live price is
+fetched (800ms cap, snapshot price as labelled fallback). Regenerate yearly
+when new annual reports file: `node scripts/build-india-static.mjs` (needs
+network access to BSE AttachHis and Yahoo; reuses complete entries). Companies
+outside the embedded index still use the bounded live PDF path: 8 second
+response budget, labelled vendor summary after that, background parse into the
+D1 `annual_report_cache`.
 
 ## Local test
 ```bash
@@ -83,7 +90,10 @@ npx wrangler pages dev public --d1 DB=researchdesk
 ```
 
 ## Limits, honest
-- US companies only. India needs licensed data or PDF upload extraction.
+- India majors use pre-parsed BSE annual reports plus a vendor snapshot;
+  other Indian listings use the vendor summary with live annual-report
+  parsing where possible. A licensed India feed is still needed before
+  charging (vendor terms are personal-use).
 - Peer multiples are not connected. Multiples use the company's own current
   multiple with a disclosed quality haircut; replace with sourced peers.
   Consensus is not shown, no licensed feed connected.
