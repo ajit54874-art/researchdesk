@@ -18,7 +18,7 @@ function pptData(audience){
  assert.equal(p.qc.ok,true,JSON.stringify(p.qc.failures));
  return{company:AMZN,audience,horizon:5,rating:p.rating,selected,vals:p.values,
   assumptions:p.assumptions,valuation:p.valuation,bear:p.bear,bull:p.bull,
-  horizonProfile:p.horizonProfile,reconciliation:p.reconciliation,date:'21/12/2026'};
+  horizonProfile:p.horizonProfile,reconciliation:p.reconciliation,decision:p.decision,scenarios:p.scenarios,date:'21/12/2026'};
 }
 function unzipNames(bytes){
  // Stored ZIP: walk local headers, verify CRCs, return name to text map.
@@ -66,24 +66,24 @@ for(const audience of['sell','buy']){
   assert.match(files.get('ppt/slides/slide9.xml'),/Assumptions and company factors/);
   assert.match(files.get('ppt/slides/slide10.xml'),/SEC EDGAR/);
   if(audience==='buy'){
-   assert.match(files.get('ppt/slides/slide1.xml'),/Internal stance/);
+   assert.match(files.get('ppt/slides/slide1.xml'),/Decision: (Long|Short|Pass)/);
    assert.match(files.get('ppt/slides/slide1.xml'),/No published rating/);
    assert.ok(!files.get('ppt/slides/slide1.xml').includes('target price'),'buy cover has no target price');
-   assert.match(files.get('ppt/slides/slide2.xml'),/Decision and variant view/);
-   assert.match(files.get('ppt/slides/slide3.xml'),/what is priced in/);
-   assert.match(files.get('ppt/slides/slide4.xml'),/Scenarios and asymmetry/);
-   assert.match(files.get('ppt/slides/slide8.xml'),/Sizing, triggers and kill criteria/);
+   assert.match(files.get('ppt/slides/slide2.xml'),/Decision/);
+   assert.match(files.get('ppt/slides/slide3.xml'),/Variant perception and reverse DCF/);
+   assert.match(files.get('ppt/slides/slide4.xml'),/Scenarios and probabilities/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/Pre-mortem, sizing and kill criteria/);
    assert.match(files.get('ppt/slides/slide8.xml'),/of NAV/);
    assert.match(files.get('ppt/slides/slide10.xml'),/internal sources and controls/);
    assert.ok(!all.includes('Rating definitions'),'buy deck has no rating definitions');
   }else{
    assert.match(files.get('ppt/slides/slide1.xml'),/12-month target price/);
-   assert.match(files.get('ppt/slides/slide2.xml'),/Recommendation and key points/);
+   assert.match(files.get('ppt/slides/slide2.xml'),/Front page and key estimates/);
    assert.match(files.get('ppt/slides/slide4.xml'),/Valuation and target price/);
-   assert.match(files.get('ppt/slides/slide8.xml'),/Catalysts and risks to rating/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/Risks to rating and target price/);
    assert.match(files.get('ppt/slides/slide10.xml'),/Analyst certification/);
    assert.ok(!all.includes('of NAV'),'sell deck has no position sizing');
-   assert.ok(!all.includes('Internal stance'),'sell deck has no internal stance');
+   assert.ok(!all.includes('Internal stance'),'sell deck has no buy decision');
   }
  });
 }
