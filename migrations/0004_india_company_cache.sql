@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS india_company_cache(
+ symbol TEXT PRIMARY KEY,
+ payload_json TEXT NOT NULL,
+ updated_at INTEGER NOT NULL
+);
