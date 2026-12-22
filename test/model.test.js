@@ -31,7 +31,7 @@ function qcFixture(c,horizon=5,audience='sell'){
  const bear=valueCompany(c,{...a,growth:a.growth-0.03,ebitMargin:a.ebitMargin-0.02},sel,horizon);
  const bull=valueCompany(c,{...a,growth:a.growth+0.03,ebitMargin:a.ebitMargin+0.02},sel,horizon);
  const cover={rating:audience==='buy'?'No published rating':(v.rating||'Rating unavailable')+' (model implied)',price:fmt(c.price),target:fmt(v.target),totalReturn:pct(v.totalReturn),annualised:pct(v.annualised)};
- const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
+ const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['decision','variant view','downside','sizing','break triggers','monitoring','estimates','risks','conclusion'];
  return{company:c,assumptions:assump,values:a,selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections};
 }
 const AMZN={name:'AMAZON COM INC',ticker:'AMZN',priceSource:'Yahoo Finance delayed quote',revenue:[469822,514000,575000,638000,716924],ebit:[24879,12248,36852,68593,80300],netIncome:[33364,-2722,30425,59248,77000],da:[34000,42000,48000,54000,60000],capex:[61000,63000,48000,83000,110000],shares:10600,price:264.38,netDebt:-20000,equity:280000,eps:[3.2,-0.27,2.9,5.53,7.17],roe:.27};

@@ -59,17 +59,31 @@ for(const audience of['sell','buy']){
   assert.ok(!/<a:tcPr[^>]*><a:solidFill>/.test(all),'no fill before lnB in tcPr');
   assert.ok(!all.includes('\u2014'),'no em dash in PPTX');
   assert.match(files.get('ppt/slides/slide1.xml'),/AMAZON COM INC \(AMZN\)/);
-  assert.match(files.get('ppt/slides/slide4.xml'),/Football field/);
+  assert.match(files.get('ppt/slides/slide4.xml'),audience==='buy'?/Scenario values/:/Football field/);
   assert.match(files.get('ppt/slides/slide5.xml'),/WACC/);
   assert.match(files.get('ppt/slides/slide6.xml'),/Free cash flow to firm/);
   assert.match(files.get('ppt/slides/slide7.xml'),/EBIT margin/);
   assert.match(files.get('ppt/slides/slide9.xml'),/Assumptions and company factors/);
   assert.match(files.get('ppt/slides/slide10.xml'),/SEC EDGAR/);
   if(audience==='buy'){
+   assert.match(files.get('ppt/slides/slide1.xml'),/Internal stance/);
    assert.match(files.get('ppt/slides/slide1.xml'),/No published rating/);
-   assert.match(files.get('ppt/slides/slide8.xml'),/Downside, sizing and break triggers/);
+   assert.ok(!files.get('ppt/slides/slide1.xml').includes('target price'),'buy cover has no target price');
+   assert.match(files.get('ppt/slides/slide2.xml'),/Decision and variant view/);
+   assert.match(files.get('ppt/slides/slide3.xml'),/what is priced in/);
+   assert.match(files.get('ppt/slides/slide4.xml'),/Scenarios and asymmetry/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/Sizing, triggers and kill criteria/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/of NAV/);
+   assert.match(files.get('ppt/slides/slide10.xml'),/internal sources and controls/);
+   assert.ok(!all.includes('Rating definitions'),'buy deck has no rating definitions');
   }else{
-   assert.match(files.get('ppt/slides/slide8.xml'),/Catalysts and risks/);
+   assert.match(files.get('ppt/slides/slide1.xml'),/12-month target price/);
+   assert.match(files.get('ppt/slides/slide2.xml'),/Recommendation and key points/);
+   assert.match(files.get('ppt/slides/slide4.xml'),/Valuation and target price/);
+   assert.match(files.get('ppt/slides/slide8.xml'),/Catalysts and risks to rating/);
+   assert.match(files.get('ppt/slides/slide10.xml'),/Analyst certification/);
+   assert.ok(!all.includes('of NAV'),'sell deck has no position sizing');
+   assert.ok(!all.includes('Internal stance'),'sell deck has no internal stance');
   }
  });
 }
