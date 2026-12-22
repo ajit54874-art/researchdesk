@@ -7,7 +7,7 @@
  "scripts": {
   "deploy": "npx wrangler pages deploy public",
   "dev": "npx wrangler pages dev public --d1 DB=researchdesk",
-  "test": "node --test test/model.test.js test/worker.test.js test/pptx.test.js test/print.test.js"
+  "test": "node --test test/model.test.js test/worker.test.js test/pptx.test.js test/print.test.js test/report.test.js"
  },
  "type": "module"
 }
