@@ -193,3 +193,29 @@ test('net income falls back to ProfitLoss when NetIncomeLoss stops (MA pattern)'
  assert.equal(fin.netIncome.at(-1),14968);
  assert.equal(fin.sources.netIncome.at(-1).tag,'ProfitLoss');
 });
+
+import {buildIndiaFinancials} from '../src/worker.js';
+test('India financials in INR crore with derived EBIT, D&A, capex and basis-change flag',()=>{
+ const qs={quoteSummary:{result:[{
+  assetProfile:{sector:'Energy',industry:'Oil & Gas Refining & Marketing'},
+  financialData:{operatingMargins:0.1122,totalRevenue:{raw:11990330245120},ebitda:{raw:1868889980928},
+   operatingCashflow:{raw:1860580016128},freeCashflow:{raw:118661251072},
+   totalDebt:{raw:5020490137600},totalCash:{raw:2603139989504},grossProfits:{raw:3836410068992},
+   returnOnEquity:{raw:0.08759}},
+  defaultKeyStatistics:{sharesOutstanding:13532538722,bookValue:{raw:697.916},beta:{raw:0.147},lastDividendValue:{raw:6}},
+  incomeStatementHistory:{incomeStatementHistory:[
+   {endDate:{fmt:'2026-03-31'},totalRevenue:{raw:10572190000000},netIncome:{raw:438510000000}},
+   {endDate:{fmt:'2025-03-31'},totalRevenue:{raw:5173490000000},netIncome:{raw:352620000000}},
+   {endDate:{fmt:'2024-03-31'},totalRevenue:{raw:5345340000000},netIncome:{raw:420420000000}}]}}]}};
+ const f=buildIndiaFinancials(qs,'RELIANCE.NS');
+ assert.equal(f.currency,'INR');assert.equal(f.unit,'crore');
+ assert.equal(Math.round(f.revenue.at(-1)),1057219);
+ assert.equal(Math.round(f.netIncome.at(-1)),43851);
+ assert.ok(f.ebit.at(-1)>100000&&f.derived.ebit.at(-1));
+ assert.ok(f.da.at(-1)>0&&f.derived.da.at(-1));
+ assert.ok(f.capex.at(-1)>0&&f.derived.capex.at(-1));
+ assert.ok(Math.abs(f.eps.at(-1)-32.4)<0.1);
+ assert.ok(f.basisChange&&/standalone to consolidated/.test(f.basisChange.note));
+ assert.ok(f.sources.ebit.at(-1).formula.includes('Operating margin'));
+ assert.equal(f.riskFreeRate,0.068);
+});
