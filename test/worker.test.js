@@ -321,7 +321,7 @@ test('embedded BSE annual report index covers majors without API discovery',()=>
 });
 
 import {withDeadline,fetchAnnualReportPdf,extractPdfPages,pdfLines,indiaAnnualReports,
- indiaCompany,_resetAnnualReportMemoryCache,ANNUAL_REPORT_RESPONSE_BUDGET_MS,
+ indiaCompany,_resetAnnualReportMemoryCache,_resetIndiaCaches,ANNUAL_REPORT_RESPONSE_BUDGET_MS,
  ANNUAL_REPORT_MAX_PDF_BYTES} from '../src/worker.js';
 
 // Minimal text-layer PDF: one content stream per page, label column at
@@ -370,7 +370,7 @@ test('deadline race falls back instead of hanging (simulated timeout)',async()=>
  assert.equal(out,'vendor-fallback');
  assert.ok(Date.now()-started<1000,'returned promptly');
  assert.equal(await withDeadline(Promise.resolve(42),1000,'x'),42);
- assert.equal(ANNUAL_REPORT_RESPONSE_BUDGET_MS,8000);
+ assert.equal(ANNUAL_REPORT_RESPONSE_BUDGET_MS,1900);
  assert.ok(ANNUAL_REPORT_MAX_PDF_BYTES<=24e6);
 });
 test('annual PDF fetch times out even when network ignores abort',async()=>{
@@ -432,6 +432,15 @@ class MockCacheDB{
    const r=this.rows.get(args[0]);if(!r)return null;
    return{status:r.status,parsed_json:r.parsed_json,retry_after:r.retry_after,
     url:r.url,filed:r.filed,scrip:r.scrip,report_year:r.report_year};
+  }
+  if(q.includes('FROM india_company_cache')){
+   const r=this.rows.get('india:'+args[0]);if(!r)return null;
+   return{payload_json:r.payload_json};
+  }
+  if(q.startsWith('INSERT INTO india_company_cache')){
+   const[symbol,payload_json,updated_at]=args;
+   this.rows.set('india:'+symbol,{symbol,payload_json,updated_at});
+   return{meta:{changes:1}};
   }
   if(q.startsWith('INSERT INTO annual_report_cache')){
    const[cache_key,symbol,scrip,report_year,file,url,filed,status,parsed_json,
@@ -516,7 +525,7 @@ test('RELIANCE load returns vendor summary when annual PDF hangs',async()=>{
   assert.equal(company.ticker,'RELIANCE.NS');
   assert.ok(company.revenue.at(-1)>1000000,'vendor figures present');
   assert.equal(company.annualReportPending,true);
-  assert.match(company.dataQuality.note,/vendor summary is shown/);
+  assert.match(company.dataQuality.note,/vendor summary is shown first/);
   assert.ok(background,'background parse handed to waitUntil');
   await background; // bounded work budget, then it settles
  }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
@@ -581,4 +590,132 @@ test('static India load stays under 1s even when price feed hangs',async()=>{
   assert.match(company.priceSource,/Snapshot price/);
   assert.ok(company.revenue.at(-1)>1000000,'annual report revenue present');
  }finally{globalThis.fetch=realFetch;}
+});
+
+// Non-embedded India (SUZLON class): vendor summary first inside the
+// response budget, annual report only in the background, never a hang.
+function mockIndiaFetch({qsStatus=200,hangQs=false}={}){
+ const calls=[];
+ const qsFor=sym=>({quoteSummary:{result:[{
+  price:{longName:sym+' Limited',regularMarketPrice:{raw:30.86}},
+  assetProfile:{sector:'Industrials',industry:'Electrical Equipment'},
+  financialData:{operatingMargins:0.16,ebitda:{raw:3e10},operatingCashflow:{raw:2e10},
+   freeCashflow:{raw:1e10},totalDebt:{raw:5e10},totalCash:{raw:1e10}},
+  defaultKeyStatistics:{sharesOutstanding:13747157211,bookValue:{raw:12},beta:{raw:1.2}},
+  summaryDetail:{marketCap:{raw:4.24e11}},
+  incomeStatementHistory:{incomeStatementHistory:[
+   {endDate:{fmt:'2026-03-31'},totalRevenue:{raw:167318400000},netIncome:{raw:1e10}},
+   {endDate:{fmt:'2025-03-31'},totalRevenue:{raw:108897400000},netIncome:{raw:7e9}},
+   {endDate:{fmt:'2024-03-31'},totalRevenue:{raw:64968400000},netIncome:{raw:3e9}},
+   {endDate:{fmt:'2023-03-31'},totalRevenue:{raw:0},netIncome:{raw:0}}]}}]}});
+ let qsAttempts=0;
+ const fetchMock=(url,opts)=>{
+  const u=String(url);calls.push(u);
+  if(u.includes('bseindia.com')) // annual discovery/PDF hangs until aborted
+   return new Promise((_,rej)=>{opts?.signal?.addEventListener('abort',
+    ()=>rej(new Error('aborted')));});
+  if(u.includes('fc.yahoo.com'))return Promise.resolve(new Response('',
+   {headers:{'set-cookie':'A3=abc; Path=/; Secure'}}));
+  if(u.includes('getcrumb'))return Promise.resolve(new Response('crumb123'));
+  if(u.includes('quoteSummary')){
+   if(hangQs)return new Promise(()=>{}); // hangs, ignores abort
+   qsAttempts++;
+   if(qsStatus===401&&qsAttempts<=2) // both raced hosts reject first crumb
+    return Promise.resolve(Response.json(
+     {finance:{result:null,error:{code:'Unauthorized',description:'Invalid Crumb'}}},
+     {status:401}));
+   const sym=decodeURIComponent(u.split('quoteSummary/')[1].split('?')[0]);
+   return Promise.resolve(Response.json(qsFor(sym)));
+  }
+  if(u.includes('/chart/'))return Promise.resolve(Response.json({chart:{result:[{meta:
+   {longName:'Suzlon Energy Limited',regularMarketPrice:30.86,fullExchangeName:'NSE'}}]}}));
+  return Promise.reject(new Error('unexpected '+u));
+ };
+ return{fetchMock,calls};
+}
+test('SUZLON non-embedded load returns vendor summary fast, annual in background',async()=>{
+ const realFetch=globalThis.fetch;
+ const {fetchMock,calls}=mockIndiaFetch();
+ globalThis.fetch=fetchMock;
+ let background=[];
+ const ctx={waitUntil:p=>background.push(p)};
+ try{
+  _resetIndiaCaches();
+  const started=Date.now();
+  const company=await indiaCompany('SUZLON.NS',{},ctx);
+  const elapsed=Date.now()-started;
+  assert.ok(elapsed<2000,'returned in '+elapsed+'ms');
+  assert.equal(company.name,'Suzlon Energy Limited');
+  assert.equal(company.price,30.86);
+  assert.deepEqual(company.years,['2024','2025','2026'],'zero vendor year dropped');
+  assert.ok(company.revenue.at(-1)>16000,'vendor revenue present');
+  assert.equal(company.annualReportPending,true);
+  assert.match(company.dataQuality.note,/vendor summary is shown first/);
+  assert.ok(background.length,'background annual/cache handed to waitUntil');
+  // Second load: memory vendor cache, no crumb or quoteSummary refetch.
+  const before=calls.length;
+  const t2=Date.now();
+  const again=await indiaCompany('SUZLON.NS',{},ctx);
+  assert.ok(Date.now()-t2<1000,'cached load fast');
+  assert.equal(again.vendorCached,true);
+  assert.ok(!calls.slice(before).some(u=>u.includes('quoteSummary')||u.includes('getcrumb')),
+   'no vendor refetch on cached load');
+ }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
+});
+test('10 non-embedded India companies each load vendor summary under 2s',async()=>{
+ const realFetch=globalThis.fetch;
+ const {fetchMock}=mockIndiaFetch();
+ globalThis.fetch=fetchMock;
+ const ctx={waitUntil:()=>{}};
+ try{
+  _resetIndiaCaches();
+  for(const sym of ['IDEA','YESBANK','IRFC','NHPC','PAYTM','TATAPOWER',
+   'ADANIGREEN','DMART','PIDILITIND','ZYDUSLIFE']){
+   const started=Date.now();
+   const company=await indiaCompany(sym+'.NS',{},ctx);
+   const elapsed=Date.now()-started;
+   assert.ok(elapsed<2000,sym+' returned in '+elapsed+'ms');
+   assert.ok(company.revenue.at(-1)>0&&company.price>0,sym+' vendor figures');
+   assert.equal(company.annualReportPending,true,sym+' annual in background');
+  }
+ }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
+});
+test('invalid Yahoo crumb is refreshed once within budget',async()=>{
+ const realFetch=globalThis.fetch;
+ const {fetchMock,calls}=mockIndiaFetch({qsStatus:401});
+ globalThis.fetch=fetchMock;
+ try{
+  _resetIndiaCaches();
+  const started=Date.now();
+  const company=await indiaCompany('SUZLON.NS',{},{waitUntil:()=>{}});
+  assert.ok(Date.now()-started<2000,'returned within budget');
+  assert.ok(company.revenue.at(-1)>16000,'vendor figures after crumb refresh');
+  assert.ok(calls.filter(u=>u.includes('getcrumb')).length>=2,'crumb refreshed');
+ }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
+});
+test('hanging vendor feed falls back to stale D1 cache, never hangs',async()=>{
+ const realFetch=globalThis.fetch;
+ const db=new MockCacheDB();
+ const {fetchMock}=mockIndiaFetch();
+ globalThis.fetch=fetchMock;
+ try{
+  _resetIndiaCaches();
+  const first=await indiaCompany('SUZLON.NS',{DB:db},{waitUntil:p=>p});
+  assert.ok(first.revenue.at(-1)>16000);
+  // Age the cache past freshness, clear memory, then hang Yahoo.
+  const row=db.rows.get('india:SUZLON.NS');
+  assert.ok(row,'vendor summary written to D1 cache');
+  const payload=JSON.parse(row.payload_json);
+  payload.vendorAt=Date.now()-48*3600e3;
+  row.payload_json=JSON.stringify(payload);
+  _resetIndiaCaches();
+  globalThis.fetch=mockIndiaFetch({hangQs:true}).fetchMock;
+  const started=Date.now();
+  const company=await indiaCompany('SUZLON.NS',{DB:db},{waitUntil:()=>{}});
+  const elapsed=Date.now()-started;
+  assert.ok(elapsed<2500,'returned in '+elapsed+'ms, never hung');
+  assert.equal(company.vendorCached,true);
+  assert.ok(company.revenue.at(-1)>16000,'stale cached figures shown');
+  assert.match(company.dataQuality.note,/cached summary is shown/);
+ }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
 });
