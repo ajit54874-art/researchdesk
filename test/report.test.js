@@ -27,7 +27,7 @@ const words=h=>h.replace(/<[^>]+>/g,' ').split(/\s+/).filter(Boolean).length;
 
 test('sell-side follows spec structure, rating bands and compliance',()=>{
  const{html,prepared}=report('sell');
- for(const required of['For external clients','Front page: key estimates','1. Investment thesis','2. Company overview',
+ for(const required of['For external clients','Key estimates and thesis in brief','1. Investment thesis','2. Company overview',
   '3. Industry and competition','4. Financial analysis','5. Forecasts','6. Valuation','7. Risks to our rating',
   '8. ESG and governance','Appendix: statements','Rating definitions','Analyst certification and conflicts',
   'Buy: expected 12-month total return above 15%','Sell: expected 12-month total return below 0%',
@@ -37,7 +37,7 @@ test('sell-side follows spec structure, rating bands and compliance',()=>{
  assert.ok((html.match(/report-section/g)||[]).length>=8,'page-broken sections for 12-25 page print');
  for(const banned of['Decision: Long','Decision: Short','Decision: Pass','of NAV','kill criteria','Pre-mortem','variant perception'])
   assert.ok(!html.toLowerCase().includes(banned.toLowerCase()),banned);
- assert.ok(!html.includes('\u2014'));
+ assert.ok(!html.includes('\u2014'));assert.ok(!/front page/i.test(html),'no literal Front page heading');
 });
 
 test('buy-side is decision-first Long/Short/Pass memo, no rating or decision box',()=>{
