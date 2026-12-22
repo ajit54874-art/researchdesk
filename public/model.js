@@ -104,10 +104,18 @@ export function companyFactorProfile(h={}){
  const growthRates=[];
  for(let i=1;i<(h.revenue||[]).length;i++){
   const prev=h.revenue[i-1],cur=h.revenue[i];
-  if(_finite(prev)&&_finite(cur)&&prev>0&&cur>0)growthRates.push(cur/prev-1);
+  if(_finite(prev)&&_finite(cur)&&prev>0&&cur>0){
+   const g=cur/prev-1;
+   // A flagged reporting-basis change (standalone to consolidated) is not
+   // organic growth and must not drive the growth assumption.
+   if(h.basisChange&&i===(h.revenue.length-1)&&Math.abs(g)>0.5)continue;
+   growthRates.push(g);
+  }
  }
- const cagr=n>1?Math.pow(rev[n-1]/rev[0],1/(n-1))-1:0.05;
- const recentGrowth=n>2?Math.pow(rev[n-1]/rev[n-3],0.5)-1:cagr;
+ const cagr=h.basisChange&&growthRates.length
+  ?Math.pow(growthRates.reduce((a,g)=>a*(1+g),1),1/growthRates.length)-1
+  :n>1?Math.pow(rev[n-1]/rev[0],1/(n-1))-1:0.05;
+ const recentGrowth=h.basisChange?cagr:n>2?Math.pow(rev[n-1]/rev[n-3],0.5)-1:cagr;
  const latestGrowth=growthRates.length?growthRates.at(-1):cagr;
  const priorGrowth=growthRates.length>1?_avg(growthRates.slice(0,-1)):cagr;
  const acceleration=latestGrowth-priorGrowth;
@@ -278,7 +286,7 @@ export function deriveAssumptions(h,horizonInput=1){
   _factor('Acceleration',`Latest growth vs prior average ${signed(f.acceleration)}`,`${signed(accelAdj)} to growth`),
   _factor('Expansion capex',`Latest capex/revenue ${_p(f.latestCapexPct)} vs median ${_p(f.medianCapexPct)}, capex/D&A ${_x(f.capexToDa)}`,`${signed(expansionAdj)} to growth`),
   _factor('FCF conversion',`${f.fcfConversionReported?'Reported FCF':'Proxy FCF'} / net income ${_x(f.fcfConversion)}`,(f.fcfConversion??0.7)>0.5?'Expansion is cash-backed, full credit':'Weak conversion, expansion credit halved'),
-  _factor('Size and maturity',`Revenue USD ${f.revenueLatest?Math.round(f.revenueLatest).toLocaleString('en-US'):'n/a'}m, maturity ${(f.maturity*100).toFixed(0)}%`,`${signed(sizeAdj)} size drag`),
+  _factor('Size and maturity',`Revenue ${h.currency||'USD'} ${f.revenueLatest?Math.round(f.revenueLatest).toLocaleString('en-US'):'n/a'}${h.unit==='crore'?' crore':'m'}, maturity ${(f.maturity*100).toFixed(0)}%`,`${signed(sizeAdj)} size drag`),
   _factor('Leverage',`Net debt/EBITDA ${_x(f.leverage)}`,leverageAdj?`${signed(leverageAdj)} for leverage above 2x`:'No leverage drag'),
   _factor('Growth volatility',`Std dev of reported growth ${_p(f.growthVolatility)}`,`${signed(volatilityAdj)} uncertainty haircut`),
   _factor('Margin trend',`EBIT margin slope ${signed(f.marginTrend)} a year`,`${signed(marginTrendAdj)} operating leverage signal`)];

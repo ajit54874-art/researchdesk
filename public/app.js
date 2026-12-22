@@ -8,6 +8,8 @@ let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=f
 let manualAssumptions=new Set();
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d;};
+const curSym=()=>company?.currency==='INR'?'₹':'$';
+const unitLabel=()=>company?.unit==='crore'?'INR crore':(company?.currency||'USD')+' m';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function boot(){
  if(token){try{me=await api('/api/auth/me');}catch(e){token=null;localStorage.removeItem('rd_token');}}
@@ -41,20 +43,20 @@ window.showUsers=async()=>{const users=await api('/api/users');
 window.setStatus=async(id,status)=>{await api('/api/users/status',{method:'POST',body:JSON.stringify({id,status})});boot();};
 function searchCardHtml(){
  return`<div class="card"><h1>1. Search and select company</h1>
- <p class="small">US listed companies, live SEC EDGAR filings. Reporting in local currency, USD.</p>
+ <p class="small">US listed companies from SEC EDGAR filings, and Indian NSE/BSE companies in INR crore. Search RELIANCE, TCS, HDFCBANK or MSFT.</p>
  <div class="actions">
   <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
   <button class="secondary" onclick="showLibrary()">My saved reports</button>
  </div>
  <p id="homeMsg" class="small">New here? The sample loads Microsoft, applies the recommended models and generates a sell-side report in one click.</p>
- <input id="q" placeholder="Type company name or ticker, for example Microsoft or MSFT" autocomplete="off">
+ <input id="q" placeholder="Type company name or ticker, for example Reliance, TCS, HDFCBANK, Microsoft or MSFT" autocomplete="off">
  <div id="results" class="dropdown"></div><div id="work"></div></div>`;
 }
 function bindSearch(){
  const qEl=el('q'),resultsEl=el('results');if(!qEl||!resultsEl)return;
  qEl.oninput=async()=>{if(qEl.value.length<1){resultsEl.innerHTML='';return;}
   const d=await api('/api/search?q='+encodeURIComponent(qEl.value));
-  resultsEl.innerHTML=d.map(x=>`<div onclick="pick(${x.cik},'${x.ticker}','${esc(x.name).replaceAll("'","")}')"><b>${x.ticker}</b> ${esc(x.name)}</div>`).join('');};
+  resultsEl.innerHTML=d.map(x=>`<div onclick="pick(${x.cik||'null'},'${x.ticker}','${esc(x.name).replaceAll("'","")}','${x.market||'US'}')"><b>${x.ticker}</b> ${esc(x.name)} <span class="small">${esc(x.exchange||'')}</span></div>`).join('');};
 }
 function ensureWorkShell(){
  if(el('work'))return;
@@ -177,12 +179,12 @@ window.deleteSavedReport=async(id)=>{
   showLibrary();
  }catch(e){alert('Delete failed: '+e.message);}
 };
-window.pick=async(cik,ticker,name)=>{
+window.pick=async(cik,ticker,name,market='US')=>{
  const qEl=el('q'),resultsEl=el('results'),workEl=el('work');
  if(qEl)qEl.value=name;
  if(resultsEl)resultsEl.innerHTML='';
- if(workEl)workEl.innerHTML='<p>Loading SEC EDGAR filings...</p>';
- company=await api(`/api/company?cik=${cik}&ticker=${ticker}`);
+ if(workEl)workEl.innerHTML=market==='IN'?'<p>Loading Indian annual financials in INR crore...</p>':'<p>Loading SEC EDGAR filings...</p>';
+ company=await api(`/api/company?cik=${cik||''}&ticker=${encodeURIComponent(ticker)}&market=${market}`);
  assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;
  currentSavedId=null;generatedSnapshot=null;lastReportHtml='';
@@ -207,12 +209,12 @@ function renderWork(rec){
  const dq=company.dataQuality||{};
  const dqNote=[dq.predecessor?esc(dq.predecessor.note):'',
   dq.derived?.length?'† Derived from reported filing components, tap the figure for the formula.':'',
-  dq.missing?.length?`Still not reported or calculable from filings: ${dq.missing.join(', ')}.`:''].filter(Boolean).join(' ');
+  dq.missing?.length?`Still not reported or calculable: ${dq.missing.join(', ')}.`:'',dq.basisChange?esc(dq.basisChange.note):'',dq.note?esc(dq.note):''].filter(Boolean).join(' ');
  el('work').innerHTML=`
  <h2>${esc(company.name)} (${company.ticker})</h2>
- <p class="small">${esc(company.sector)} | Price $${fmt(company.price)} (${esc(company.priceSource)}) | ${esc(company.currency||'USD')} million unless per share. Tap any number for its SEC source.</p>
+ <p class="small">${esc(company.sector)}${company.exchange?' | '+esc(company.exchange):''} | Price ${curSym()}${fmt(company.price)} (${esc(company.priceSource)}) | ${unitLabel()} unless per share. Tap any number for its source.</p>
  ${dqNote?`<p class="small">${dqNote}</p>`:''}
- <table><tr><th>${esc(company.currency||'USD')} m</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ <table><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${fin('Revenue',company.revenue,'revenue')}${fin('EBIT',company.ebit,'ebit')}${fin('Net income',company.netIncome,'netIncome')}
  ${fin('Depreciation',company.da,'da')}${fin('Capex',company.capex,'capex')}</table>
  <div class="card"><h2>2. Valuation models and target timeline</h2>
@@ -260,8 +262,8 @@ function updateLiveTarget(){
   box.innerHTML=`<b>Live target preview</b><span>${esc(preview.message)}</span>`;
   return;
  }
- box.innerHTML=`<div><span class="small">${horizon}-year live target</span><b>$${fmt(preview.target)}</b></div>
- <div><span class="small">Model value today</span><b>$${fmt(preview.pv)}</b></div>
+ box.innerHTML=`<div><span class="small">${horizon}-year live target</span><b>${curSym()}${fmt(preview.target)}</b></div>
+ <div><span class="small">Model value today</span><b>${curSym()}${fmt(preview.pv)}</b></div>
  <div><span class="small">Implied return</span><b>${pct(preview.totalReturn)}</b><span class="small">${pct(preview.annualised)} a year</span></div>
  <div><span class="small">12-month rating check</span><b>${preview.sanity?(manualAssumptions.size?'QC blocked':'Rating withheld'):esc(preview.rating||'Check price')}</b></div>
  ${preview.message?`<p class="warn">${esc(preview.message)}</p>`:'<p class="small">Preview only. Generate the report to run full QC and save it.</p>'}`;
@@ -319,11 +321,11 @@ window.replaceRecommended=()=>{const rec=window._rec;const w=Math.floor(100/rec.
  selected.find(s=>s.on).weight+=100-w*rec.ids.length;applied=false;renderWork(rec);};
 window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i];
  popup.classList.remove('hidden');
- if(!s){popup.innerHTML=`<b>Source</b><p>Not reported in filings and not calculable from reported components for this period.</p>
+ if(!s){popup.innerHTML=`<b>Source</b><p>Not reported in the source data and not calculable from reported components for this period.</p>
  <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`;return;}
  const comp=s.components?.length?`<p>Components:<br>${s.components.map(c=>`${esc(c.tag)} (${esc(c.form)}, filed ${esc(c.filed)}, period end ${esc(c.end)})`).join('<br>')}</p>`:'';
  popup.innerHTML=`<b>Source: ${s.derived?'Derived':'Reported'}</b>
- <p>${s.derived?`Formula: ${esc(s.formula||'calculated from reported components')}<br>`:''}XBRL tag: ${esc(s.tag)}<br>Form ${esc(s.form)}, filed ${esc(s.filed)}, period ${s.start?esc(s.start)+' to ':''}${esc(s.end)}<br>Accession ${esc(s.accession)}</p>
+ <p>${s.derived?`Formula: ${esc(s.formula||'calculated from reported components')}<br>`:''}Field: ${esc(s.tag)}<br>Form ${esc(s.form)}${s.filed?', filed '+esc(s.filed):''}, period ${s.start?esc(s.start)+' to ':''}${esc(s.end)}${s.accession?'<br>Accession '+esc(s.accession):''}</p>
  ${comp}
  <p><a href="${s.url}" target="_blank" rel="noopener">Open company report in new window</a></p>
  <button class="secondary" onclick="popup.classList.add('hidden')">Close</button>`;};
@@ -426,11 +428,11 @@ window.generate=()=>{
  }
  const qcFlags=manualAssumptions.size&&qc.warnings.length?`<div class="card"><h2>QC analyst flags</h2><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul></div>`:'';
  const reconciliationHtml=reconciliation.adjustments.length?`<h3>Assumption reconciliation</h3>
- <p>Starting model value was $${fmt(reconciliation.initialValuation?.pv)} a share against a price of $${fmt(company.price)}. Before generating this report, agent-selected assumptions were reconciled inside their evidence ranges to a model value of $${fmt(v.pv)} a share. No assumption was moved outside its range shown below.</p>
+ <p>Starting model value was ${curSym()}${fmt(reconciliation.initialValuation?.pv)} a share against a price of ${curSym()}${fmt(company.price)}. Before generating this report, agent-selected assumptions were reconciled inside their evidence ranges to a model value of ${curSym()}${fmt(v.pv)} a share. No assumption was moved outside its range shown below.</p>
  <table><tr><th>Assumption</th><th>Agent starting value</th><th>Reconciled value</th><th>Range used</th><th>Reason</th></tr>
  ${reconciliation.adjustments.map(adj=>`<tr><td>${esc(adj.key)}</td><td>${formatAssumption(adj.key,adj.from)}</td><td>${formatAssumption(adj.key,adj.to)}</td><td>${adj.range?formatAssumption(adj.key,adj.range[0])+' to '+formatAssumption(adj.key,adj.range[1]):'n/a'} (${esc(adj.rangeSource||'evidence range')})</td><td>${esc(adj.reason)}</td></tr>`).join('')}</table>`
  :(manualAssumptions.size?`<h3>Assumption reconciliation</h3><p>Analyst-set assumption(s) (${esc([...manualAssumptions].join(', '))}) were used exactly as entered. No auto-reconciliation was applied to analyst-set values.</p>`
- :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is $${fmt(v.pv)} a share against a price of $${fmt(company.price)}.</p>`);
+ :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is ${curSym()}${fmt(v.pv)} a share against a price of ${curSym()}${fmt(company.price)}.</p>`);
  currentSavedId=null;
  generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
   manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),horizonProfile:cloneJson(prepared.horizonProfile),scenarioDeltas:cloneJson(prepared.scenarioDeltas),
@@ -440,17 +442,17 @@ window.generate=()=>{
  el('report').innerHTML=qcFlags+`<article id="generatedReport" class="report" contenteditable="true">
  <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
  <h1>${esc(company.name)} (${company.ticker})</h1>
- <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>$${fmt(company.price)}</b></div>
- <div>${horizon}-year target<b>$${fmt(v.target)}</b></div><div>Implied return<b>${pct(v.totalReturn)}</b>${pct(v.annualised)} a year</div></div>
+ <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>${curSym()}${fmt(company.price)}</b></div>
+ <div>${horizon}-year target<b>${curSym()}${fmt(v.target)}</b></div><div>Implied return<b>${pct(v.totalReturn)}</b>${pct(v.annualised)} a year</div></div>
  ${v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(vals.growth)}. This usually means the market is pricing faster growth, higher margins, or a lower discount rate than the model, or the model multiples are too conservative. Do not publish until the analyst reconciles that gap in writing.</p>`:''}
  <h2>Key points</h2><ul>
- <li>Revenue ${fmt(company.revenue.at(-1),0)} USD m in ${company.years.at(-1)}, EBIT margin ${pct(company.ebit.at(-1)/company.revenue.at(-1))}.</li>
+ <li>Revenue ${fmt(company.revenue.at(-1),0)} ${unitLabel()} in ${company.years.at(-1)}, EBIT margin ${pct(company.ebit.at(-1)/company.revenue.at(-1))}.</li>
  <li>Valuation uses ${sel.map(s=>s.id).join(', ')} at the weights applied by the analyst.</li>
- <li>Bear case $${fmt(bear.target)}, base $${fmt(v.target)}, bull $${fmt(bull.target)} at ${horizon} year horizon.</li></ul>
+ <li>Bear case ${curSym()}${fmt(bear.target)}, base ${curSym()}${fmt(v.target)}, bull ${curSym()}${fmt(bull.target)} at ${horizon} year horizon.</li></ul>
  <h2>1. Investment thesis</h2>
- <p>The model value of $${fmt(v.pv)} a share today rolls to a ${horizon} year target of $${fmt(v.target)}, against a price of $${fmt(company.price)}. The gap is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. Catalysts to watch are the next filing, margin delivery against the assumption range, and capex returning toward depreciation.</p>
+ <p>The model value of ${curSym()}${fmt(v.pv)} a share today rolls to a ${horizon} year target of ${curSym()}${fmt(v.target)}, against a price of ${curSym()}${fmt(company.price)}. The gap is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. Catalysts to watch are the next filing, margin delivery against the assumption range, and capex returning toward depreciation.</p>
  <h2>2. Valuation</h2>
- <table><tr><th>Model</th><th>Value a share, USD</th><th>Weight</th></tr>
+ <table><tr><th>Model</th><th>Value a share, ${esc(company.currency||'USD')}</th><th>Weight</th></tr>
  ${sel.map(s=>`<tr><td>${s.id}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}</table>
  <p>Terminal value is ${pct(v.tvShare)} of enterprise value. Ratings use 12-month total return bands: Buy above 15%, Hold from -5% to 15%, Sell below -5%. Longer horizons show total and annualised return.</p>
  <p><b>Timeframe basis (${horizon} year):</b> ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)} Bear and bull cases use growth ${pct(prepared.scenarioDeltas.growthDelta)} and margin ${pct(prepared.scenarioDeltas.marginDelta)} either side of base, a band that widens with the horizon. Assumption evidence in the workspace shows the horizon basis for each input.</p>
@@ -460,20 +462,20 @@ window.generate=()=>{
  <table><tr><th>Assumption</th><th>Value used</th><th>Company factors</th></tr>
  ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')}</td></tr>`).join('')}</table>
  <h2>3. Estimates and financial summary</h2>
- <h3>Historical financials, ${esc(company.currency||'USD')} m</h3>
- <table><tr><th>${esc(company.currency||'USD')} m</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ <h3>Historical financials, ${unitLabel()}</h3>
+ <table><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  <tr><td>Revenue</td>${company.revenue.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.revenue?.[i]?' †':''}</td>`).join('')}</tr>
  <tr><td>EBIT</td>${company.ebit.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.ebit?.[i]?' †':''}</td>`).join('')}</tr>
  <tr><td>Net income</td>${company.netIncome.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.netIncome?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>EPS, USD</td>${(company.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
- <h3>Forecast, USD m</h3>
+ <tr><td>EPS, ${esc(company.currency||'USD')}</td>${(company.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
+ <h3>Forecast, ${unitLabel()}</h3>
  <table><tr><th>Forecast year</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
  <tr><td>Revenue</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.revenue,0)}</td>`).join('')}</tr>
  <tr><td>EBIT</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.ebit,0)}</td>`).join('')}</tr>
  <tr><td>Net income</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.netIncome,0)}</td>`).join('')}</tr>
  <tr><td>Free cash flow to firm</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcff,0)}</td>`).join('')}</tr>
  <tr><td>Free cash flow to equity</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcfe,0)}</td>`).join('')}</tr>
- <tr><td>EPS, USD</td>${v.rows.slice(0,5).map(r=>`<td>${company.shares?fmt(r.netIncome/company.shares):'n/a'}</td>`).join('')}</tr></table>
+ <tr><td>EPS, ${esc(company.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${company.shares?fmt(r.netIncome/company.shares):'n/a'}</td>`).join('')}</tr></table>
  <h3>Key ratios</h3>
  <table><tr><th>Ratio</th><th>Latest actual (${company.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
  <tr><td>Revenue growth</td><td>${pct(company.revenue.at(-1)/company.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/company.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
@@ -482,14 +484,14 @@ window.generate=()=>{
  <tr><td>P/E at current price</td><td>${company.eps?.at(-1)?fmt(company.price/company.eps.at(-1),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[0].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[2].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[4].netIncome/company.shares),1):'n/a'}</td></tr>
  <tr><td>FCF yield</td><td>n/a</td><td>${company.shares&&company.price?fmt(v.rows[0].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[2].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[4].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td></tr>
  <tr><td>ROE</td><td>${pct(company.roe)}</td><td colspan="3">See assumptions, equity rolls with retained earnings in full model</td></tr>
- <tr><td>Net debt, USD m</td><td>${fmt(company.netDebt,0)}</td><td colspan="3">Backend sourced from filing, cash and debt in appendix sources</td></tr></table>
+ <tr><td>Net debt, ${unitLabel()}</td><td>${fmt(company.netDebt,0)}</td><td colspan="3">Backend sourced, cash and debt in appendix sources</td></tr></table>
  <p class="small">Forecasts are model estimates from the assumptions above, not company guidance or consensus. Ratios use current price where shown.</p>
  ${audience==='sell'?`<h2>4. Catalysts and what to watch</h2><p>Next filing, guidance change, margin delivery against the assumption range, capex intensity, and capital return. Rating and target are for external clients and must be confirmed by the named analyst at sign-off, with conflicts and disclosures in the appendix.</p>`:`<h2>4. Variant view and portfolio decision</h2><p>Market implied growth is ${pct(v.impliedGrowth)} against our assumed ${pct(vals.growth)}. The variant view is that gap. Downside to bear case is ${pct(bear.target/company.price-1)}, upside to bull case is ${pct(bull.target/company.price-1)}. Size the position so bear case loss fits the portfolio risk budget, add only on evidence that growth or margin is tracking above the break triggers, and exit or trim if revenue growth or EBIT margin falls outside the historical range for two filings. This memo is internal, no rating is published.</p>`}
  <h2>5. Risks</h2>
  <p>Key risks are growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, and filing restatements. Break triggers: revenue growth or EBIT margin outside the historical range shown in assumptions, or net debt rising while free cash flow falls.</p>
  ${audience==='buy'?`<h2>6. Conclusion for the investment committee</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
  <h2>Appendix: sources, method, disclosures</h2>
- <p>Financials from SEC EDGAR XBRL filings.${company.dataQuality?.predecessor?' '+esc(company.dataQuality.predecessor.note):''}${company.dataQuality?.derived?.length?' Figures marked † are derived from reported filing components: '+[...new Map(company.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${company.dataQuality?.missing?.length?' Not reported or calculable from filings: '+esc(company.dataQuality.missing.join(', '))+'.':''} ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
+ <p>${company.market==='IN'?'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.':'Financials from SEC EDGAR XBRL filings.'}${company.dataQuality?.predecessor?' '+esc(company.dataQuality.predecessor.note):''}${company.dataQuality?.derived?.length?' Figures marked † are derived from reported filing components: '+[...new Map(company.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${company.dataQuality?.missing?.length?' Not reported or calculable from source data: '+esc(company.dataQuality.missing.join(', '))+'.':''} ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
  </article>
  ${reportControlsHtml()}`;
  lastReportHtml=el('report').innerHTML;

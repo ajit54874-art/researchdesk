@@ -12,7 +12,8 @@ const NAVY='0B1F3A',NAVY2='16365E',TEAL='0B6E4F',LIGHT='E8EDF4',LIGHT2='F2F5F9',
 const EMU=914400,W=13.333,H=7.5;
 const clean=s=>String(s??'').replaceAll('\u2014',', ').replaceAll('\u2013','-').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
 const esc=s=>clean(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-const money=v=>v==null||!isFinite(v)?'n/a':'$'+fmt(v);
+let _sym='$';const money=v=>v==null||!isFinite(v)?'n/a':_sym+fmt(v);
+const unitOf=c=>c.unit==='crore'?'INR crore':(c.currency||'USD')+' m';
 const num=(v,d=0)=>v==null||!isFinite(v)?'n/a':fmt(v,d);
 const modelName=id=>MODELS.find(m=>m.id===id)?.name||id;
 
@@ -121,13 +122,14 @@ function ratioRows(d){
   ['Revenue growth',pct(c.revenue.at(-1)/c.revenue.at(-2)-1),pct(rows[0].revenue/c.revenue.at(-1)-1),pct(rows[2].revenue/rows[1].revenue-1),pct(rows[4].revenue/rows[3].revenue-1)],
   ['EBIT margin',pct(c.ebit.at(-1)/c.revenue.at(-1)),pct(rows[0].ebit/rows[0].revenue),pct(rows[2].ebit/rows[2].revenue),pct(rows[4].ebit/rows[4].revenue)],
   ['Net margin',pct(c.netIncome.at(-1)/c.revenue.at(-1)),pct(rows[0].netIncome/rows[0].revenue),pct(rows[2].netIncome/rows[2].revenue),pct(rows[4].netIncome/rows[4].revenue)],
-  ['EPS, USD',num(c.eps?.at(-1),2),num(epsAt(0),2),num(epsAt(2),2),num(epsAt(4),2)],
+  ['EPS, '+(c.currency||'USD'),num(c.eps?.at(-1),2),num(epsAt(0),2),num(epsAt(2),2),num(epsAt(4),2)],
   ['P/E at current price',c.eps?.at(-1)>0?num(c.price/c.eps.at(-1),1)+'x':'n/a',peAt(0)?num(peAt(0),1)+'x':'n/a',peAt(2)?num(peAt(2),1)+'x':'n/a',peAt(4)?num(peAt(4),1)+'x':'n/a'],
   ['FCF yield','n/a',...[0,2,4].map(i=>c.shares&&c.price?pct(rows[i].fcfe/c.shares/c.price):'n/a')],
   ['ROE',pct(c.roe),'','',''],
-  ['Net debt, USD m',num(c.netDebt),'','','']];
+  ['Net debt, '+unitOf(c),num(c.netDebt),'','','']];
 }
 function buildSlides(d){
+ _sym=d.company.currency==='INR'?'₹':'$';
  const c=d.company,v=d.valuation,bear=d.bear,bull=d.bull,vals=d.vals,h=d.horizon,buy=d.audience==='buy';
  const date=d.date||new Date().toLocaleDateString('en-GB');
  const latestYear=c.years?.at(-1)||'latest year';
@@ -147,11 +149,11 @@ function buildSlides(d){
     textBox(x+0.2,4.22,2.45,0.32,[para(k[0],{size:10.5,bold:true,color:'BCD0EA',spaceAfter:0})])+
     textBox(x+0.2,4.56,2.45,0.62,[para(k[1],{size:k[1].length>18?15:20,bold:true,color:WHITE,spaceAfter:0})]);
   }),
-  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: SEC EDGAR XBRL | Price: ${c.priceSource||'n/a'}`,{size:11,color:'BCD0EA',spaceAfter:2}),
+  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?'INR crore, vendor annual summary':'SEC EDGAR XBRL'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:'BCD0EA',spaceAfter:2}),
    para('Not investment advice. Forecasts are model estimates, not company guidance or consensus.',{size:10,color:'BCD0EA',spaceAfter:0})])].join(''));
  // 2 Key points
  const keyPoints=[
-  `Revenue ${num(c.revenue.at(-1))} USD m in ${latestYear}, EBIT margin ${pct(ebitMargin)}, ROE ${pct(c.roe)}.`,
+  `Revenue ${num(c.revenue.at(-1))} ${unitOf(c)} in ${latestYear}, EBIT margin ${pct(ebitMargin)}, ROE ${pct(c.roe)}.`,
   `Model value ${money(v.pv)} a share today rolls to a ${h}-year target of ${money(v.target)} against a price of ${money(c.price)}.`,
   `Bear case ${money(bear.target)}, base ${money(v.target)}, bull case ${money(bull.target)} at the ${h}-year horizon.`,
   `Valuation uses ${d.selected.map(s=>`${modelName(s.id)} ${s.weight}%`).join(', ')}.`,
@@ -211,21 +213,21 @@ function buildSlides(d){
   textBox(0.65,6.05,12.05,0.75,[para('Sensitivity is mechanical. It does not change the rating, which is set on 12-month total return, and it is not a probability range. Bear and bull cases are on slide 4.',{size:12,color:GREY,spaceAfter:0})])].join(''));
  // 6 Forecasts
  const fc=v.rows.slice(0,5);
- const forecastRows=[['USD m unless per share',...fc.map(r=>`+${r.year}E`)],
+ const forecastRows=[[unitOf(c)+' unless per share',...fc.map(r=>`+${r.year}E`)],
   ['Revenue',...fc.map(r=>num(r.revenue))],
   ['EBIT',...fc.map(r=>num(r.ebit))],
   ['Net income',...fc.map(r=>num(r.netIncome))],
   ['Free cash flow to firm',...fc.map(r=>num(r.fcff))],
   ['Free cash flow to equity',...fc.map(r=>num(r.fcfe))],
-  ['EPS, USD',...fc.map(r=>c.shares?num(r.netIncome/c.shares,2):'n/a')]];
- const histRows=[[`Historical, ${c.currency||'USD'} m`,...(c.years||[]).map(String)],
+  ['EPS, '+(c.currency||'USD'),...fc.map(r=>c.shares?num(r.netIncome/c.shares,2):'n/a')]];
+ const histRows=[[`Historical,${unitOf(c)}`,...(c.years||[]).map(String)],
   ['Revenue',...c.revenue.map(x=>num(x))],
   ['EBIT',...c.ebit.map(x=>num(x))],
   ['Net income',...c.netIncome.map(x=>num(x))]];
  slides.push([...headerFooter('Forecasts',6,c,d.audience),
   textBox(0.65,1.22,12,0.4,[para('Forecast, model estimates from the assumptions on slide 9', {size:14,bold:true,spaceAfter:0})]),
   table(0.65,1.68,12.05,forecastRows,[3.1,1.8,1.8,1.8,1.8,1.8],{fontSize:12.5,rowH:0.42}),
-  textBox(0.65,4.85,12,0.4,[para('Historical financials, SEC EDGAR XBRL',{size:14,bold:true,spaceAfter:0})]),
+  textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?'INR crore vendor summary':'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
   table(0.65,5.3,12.05,histRows,[3.1,...(c.years||[]).map(()=>1.8)],{fontSize:11.5,rowH:0.36})].join(''));
  // 7 Ratios
  slides.push([...headerFooter('Ratios',7,c,d.audience),
@@ -268,13 +270,13 @@ function buildSlides(d){
  slides.push([...headerFooter('Appendix: sources and disclosures',10,c,d.audience),
   textBox(0.65,1.4,7.6,5.3,[
    para('Sources and method',{size:16,bold:true,spaceAfter:10}),
-   ...bullets(['Financials from SEC EDGAR XBRL filings. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
-    `Price source: ${c.priceSource||'n/a'}. Price is not from EDGAR.`,
+   ...bullets([c.market==='IN'?'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.':'Financials from SEC EDGAR XBRL filings. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
+    `Price source: ${c.priceSource||'n/a'}.`,
     'Arithmetic is deterministic code. AI does not calculate figures.',
     'Consensus is not shown because no licensed consensus feed is connected.',
     ...(c.dataQuality?.derived?.length?['Derived figures (from reported filing components): '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${d.field} = ${d.formula}`).join('; ')+'.']:[]),
-    ...(c.dataQuality?.predecessor?[c.dataQuality.predecessor.note]:[]),
-    ...(c.dataQuality?.missing?.length?['Not reported or calculable from filings: '+c.dataQuality.missing.join(', ')+'.']:[]),
+    ...(c.dataQuality?.predecessor?[c.dataQuality.predecessor.note]:[]),...(c.dataQuality?.basisChange?[c.dataQuality.basisChange.note]:[]),...(c.dataQuality?.note?[c.dataQuality.note]:[]),
+    ...(c.dataQuality?.missing?.length?['Not reported or calculable from source data: '+c.dataQuality.missing.join(', ')+'.']:[]),
     ...(d.reconciliation?.adjustments?.length?[`Agent assumptions were reconciled inside evidence ranges before generation (${d.reconciliation.adjustments.length} adjustment(s), detailed in the written report).`]
       :['Agent assumptions passed the sanity check without adjustment, or analyst-set values were used exactly as entered.'])],13.5)]),
   rect(8.55,1.4,4.15,5.25,LIGHT2,{round:true,lineColor:'D9E0EA'}),
