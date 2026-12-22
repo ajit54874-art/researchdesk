@@ -219,3 +219,89 @@ test('India financials in INR crore with derived EBIT, D&A, capex and basis-chan
  assert.ok(f.sources.ebit.at(-1).formula.includes('Operating margin'));
  assert.equal(f.riskFreeRate,0.068);
 });
+
+import {dedupeSearch,parseAnnualReport,mergeAnnualReports} from '../src/worker.js';
+test('search dedupe: one company, NSE preferred, single-exchange kept',()=>{
+ const rows=[
+  {ticker:'RELIANCE.BO',name:'Reliance Industries Limited',exchange:'BSE',market:'IN'},
+  {ticker:'RELIANCE.NS',name:'Reliance Industries Limited',exchange:'NSE',market:'IN'},
+  {ticker:'500001.BO',name:'BSE Only Ltd',exchange:'BSE',market:'IN'},
+  {ticker:'ONLYNSE.NS',name:'NSE Only Ltd',exchange:'NSE',market:'IN'},
+  {ticker:'GOOGL',name:'Alphabet Inc.',exchange:'NASDAQ',market:'US',cik:1652044},
+  {ticker:'GOOG',name:'Alphabet Inc.',exchange:'NASDAQ',market:'US',cik:1652044},
+  {ticker:'INFY',name:'Infosys Limited',exchange:'NYSE',market:'US',cik:1067491},
+  {ticker:'INFY.NS',name:'Infosys Limited',exchange:'NSE',market:'IN'},
+  {ticker:'INFY.BO',name:'Infosys Limited',exchange:'BSE',market:'IN'}];
+ const out=dedupeSearch(rows,'reliance');
+ const tickers=out.map(x=>x.ticker);
+ assert.ok(tickers.includes('RELIANCE.NS')&&!tickers.includes('RELIANCE.BO'));
+ assert.ok(tickers.includes('500001.BO'),'BSE-only company kept');
+ assert.ok(tickers.includes('ONLYNSE.NS'),'NSE-only company kept');
+ assert.strictEqual(tickers.filter(t=>t.startsWith('GOOG')).length,1,'one US listing');
+ assert.ok(tickers.includes('INFY.NS')&&!tickers.includes('INFY')&&!tickers.includes('INFY.BO'),
+  'home listing wins over ADR and BSE duplicate');
+ const exact=dedupeSearch(rows,'goog');
+ assert.ok(exact.some(x=>x.ticker==='GOOG'),'exact ticker typed wins its group');
+});
+test('annual report parser reads consolidated statements in crore',()=>{
+ const L=(text,side=0,y=0,page=1)=>({text,side,y,page});
+ const lines=[
+  L('Consolidated Statement of Profit and Loss',0,700,1),
+  L('(₹ in crore)',0,690,1),
+  L('Revenue from operations',0,660,1),L('1,000 900',1,660,1),
+  L('Other income',0,650,1),L('50 40',1,650,1),
+  L('Total income',0,640,1),L('1,050 940',1,640,1),
+  L('Finance costs',0,630,1),L('30 25',1,630,1),
+  L('Depreciation and amortisation expense',0,620,1),L('80 70',1,620,1),
+  L('Profit before tax',0,610,1),L('240 200',1,610,1),
+  L('Tax expense',0,600,1),L('60 50',1,600,1),
+  L('Profit for the year',0,590,1),L('180 150',1,590,1),
+  L('Owners of the parent',0,580,1),L('170 140',1,580,1),
+  L('Diluted earnings per share (₹)',0,570,1),L('17.00 14.00',1,570,1),
+  L('Consolidated Balance Sheet',0,700,2),
+  L('Cash and cash equivalents',0,660,2),L('300 250',1,660,2),
+  L('Borrowings',0,650,2),L('400 380',1,650,2),
+  L('Lease liabilities',0,640,2),L('20 15',1,640,2),
+  L('Total equity',0,630,2),L('900 800',1,630,2),
+  L('Non-controlling interest',0,620,2),L('60 50',1,620,2),
+  L('Total assets',0,610,2),L('2,000 1,800',1,610,2),
+  L('Consolidated Statement of Cash Flows',0,700,3),
+  L('Net cash generated from operating activities',0,660,3),L('260 220',1,660,3),
+  L('Purchase of property, plant and equipment',0,650,3),L('(120) (100)',1,650,3),
+  L('Dividends paid',0,640,3),L('(40) (35)',1,640,3)];
+ const ar=parseAnnualReport(lines,2026);
+ assert.strictEqual(ar.basis,'consolidated');
+ assert.deepStrictEqual(ar.fields.revenue,[1000,900]);
+ assert.deepStrictEqual(ar.fields.ownersProfit,[170,140]);
+ assert.deepStrictEqual(ar.fields.ebit,[220,185]); // 240+30-50, 200+25-40
+ assert.deepStrictEqual(ar.fields.debt,[420,395]);
+ assert.deepStrictEqual(ar.fields.capex,[120,100]);
+ assert.deepStrictEqual(ar.fields.cfo,[260,220]);
+});
+test('annual report merge overrides vendor and rejects implausible parse',()=>{
+ const fin={years:['2025','2026'],revenue:[900,1000],netIncome:[140,170],
+  ebit:[null,null],da:[null,null],capex:[null,null],cfo:[null,null],eps:[null,null],
+  interest:[null,null],taxExpense:[null,null],pretaxIncome:[null,null],dividends:[null,null],
+  assets:[null,null],currentAssets:[null,null],currentLiabilities:[null,null],
+  cashHistory:[null,null],debtHistory:[null,null],equityHistory:[null,null],
+  cash:10,debt:20,equity:30,minorities:0,shares:10,netDebt:10,roe:null,
+  basisChange:{note:'x'},derived:{ebit:[false,false],da:[false,false],capex:[false,false]},
+  sources:{revenue:[null,null],ebit:[null,null],cash:[null],debt:[null],equity:[null],minorities:[null]},
+  dataQuality:{missing:[],note:'',basisChange:{note:'x'}}};
+ const parsed={basis:'consolidated',years:[2026,2025],
+  fields:{revenue:[1010,905],ownersProfit:[175,145],ebit:[230,190],da:[80,70],
+   capex:[120,100],cfo:[260,220],eps:[17.5,14.5],cash:[300,250],debt:[420,395],
+   equity:[900,800],minorities:[60,50],weightedShares:[10,10]}};
+ mergeAnnualReports(fin,[{year:2026,url:'https://example.com/ar.pdf',filed:'2026-08-01',scrip:'500000',parsed}]);
+ assert.deepStrictEqual(fin.revenue,[905,1010]);
+ assert.deepStrictEqual(fin.ebit,[190,230]);
+ assert.strictEqual(fin.cash,300);
+ assert.strictEqual(fin.minorities,60);
+ assert.strictEqual(fin.basisChange,null);
+ assert.ok(fin.annualReport.note.includes('annual report'));
+ assert.ok(fin.sources.revenue[1].url.includes('ar.pdf'));
+ const bad=structuredClone(fin);
+ const badParsed={basis:'consolidated',years:[2026,2025],fields:{revenue:[5,4],ownersProfit:[1,1]}};
+ mergeAnnualReports(bad,[{year:2026,url:'u',parsed:badParsed}]);
+ assert.deepStrictEqual(bad.revenue,[905,1010],'implausible parse rejected');
+});
