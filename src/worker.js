@@ -420,18 +420,202 @@ async function company(cik,ticker){
  return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',
   ...fin,price,priceSource,filings};
 }
+
+// ---- India (NSE/BSE) ----
+// Free reliable route today: Yahoo Finance .NS/.BO search, chart price and
+// quoteSummary annual summary. NSE/BSE XBRL discovery is Akamai-gated and
+// BSE result rows carry PDF attachments without historical XBRL instance
+// links, so it cannot be the live backend source yet. Yahoo India annual
+// history gives revenue and net income (4 years); EBIT, D&A and capex are
+// derived for the latest year from TTM operating margin, EBITDA and
+// operating/free cash flow, labelled derived with formulas. Vendor basis
+// can mix standalone and consolidated (Reliance latest revenue is
+// consolidated, prior years standalone): a revenue jump inconsistent with
+// net income is flagged as a basis change and excluded from growth maths
+// in model.js. Figures in INR crore, shares in crore, EPS in INR.
+const BSE_HEADERS={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36',
+ Accept:'application/json, text/plain, */*','Accept-Language':'en-US,en;q=0.5',Origin:'https://www.bseindia.com',
+ Referer:'https://www.bseindia.com/corporates/ann','Sec-Fetch-Site':'same-site','Sec-Fetch-Mode':'cors','Sec-Fetch-Dest':'empty',
+ 'sec-ch-ua':'"Chromium";v="153", "Not(A:Brand";v="24"','sec-ch-ua-mobile':'?0','sec-ch-ua-platform':'"Windows"'};
+const raw=v=>v&&typeof v==='object'&&typeof v.raw==='number'?v.raw:(typeof v==='number'?v:null);
+const crore=v=>v==null?null:v/1e7;
+export function buildIndiaFinancials(qs,symbol,fxToInr=1){
+ const r=qs?.quoteSummary?.result?.[0]||{};
+ const finRaw=r.financialData||{},stats=r.defaultKeyStatistics||{},profile=r.assetProfile||{};
+ const fx=(finRaw.financialCurrency&&finRaw.financialCurrency!=='INR')?fxToInr:1;
+ const fin={...finRaw};
+ for(const k of ['totalRevenue','ebitda','operatingCashflow','freeCashflow','totalDebt','totalCash','grossProfits'])
+  if(raw(fin[k])!=null)fin[k]={raw:raw(fin[k])*fx};
+ const annual=[...(r.incomeStatementHistory?.incomeStatementHistory||[])].reverse();
+ const years=annual.map(x=>(x.endDate?.fmt||'').slice(0,4));
+ const periodEnds=annual.map(x=>x.endDate?.fmt||null);
+ const revenue=annual.map(x=>crore(raw(x.totalRevenue)));
+ const netIncome=annual.map(x=>crore(raw(x.netIncome)));
+ const n=annual.length,last=n-1;
+ let shares=raw(stats.sharesOutstanding)?raw(stats.sharesOutstanding)/1e7:null;
+ let sharesFormula=null;
+ if(!shares&&raw(stats.impliedSharesOutstanding)){shares=raw(stats.impliedSharesOutstanding)/1e7;sharesFormula='Implied shares outstanding (vendor)';}
+ if(!shares&&raw(stats.enterpriseValue)&&raw(fin.ebitda)&&raw(stats.enterpriseToEbitda)){
+  // fall through to market-cap derivation below using price module if present
+ }
+ if(!shares&&raw(r.price?.regularMarketPrice)&&raw(r.summaryDetail?.marketCap)){
+  shares=raw(r.summaryDetail.marketCap)/raw(r.price.regularMarketPrice)/1e7;
+  sharesFormula='Market capitalisation / share price';}
+ if(!shares&&raw(stats.floatShares)&&raw(stats.heldPercentInsiders)!=null&&raw(stats.heldPercentInsiders)<0.95){
+  shares=raw(stats.floatShares)/(1-raw(stats.heldPercentInsiders))/1e7;
+  sharesFormula='Float shares / (1 - insider holding %)';}
+ if(!shares&&netIncome[last]!=null&&raw(stats.trailingEps)>0){
+  shares=netIncome[last]/raw(stats.trailingEps);
+  sharesFormula='Latest net income / trailing EPS';}
+ const derivedNotes=[],derived={revenue:revenue.map(()=>false),ebit:[],netIncome:netIncome.map(()=>false),da:[],capex:[]};
+ const ebit=annual.map(()=>null),da=annual.map(()=>null),capex=annual.map(()=>null),
+  cfo=annual.map(()=>null),grossProfit=annual.map(()=>null),eps=annual.map(()=>null),dividends=annual.map(()=>null);
+ const opMargin=raw(fin.operatingMargins),revTtm=crore(raw(fin.totalRevenue)),ebitdaTtm=crore(raw(fin.ebitda));
+ if(n&&opMargin!=null&&revenue[last]!=null){
+  ebit[last]=opMargin*revenue[last];
+  derivedNotes.push({field:'ebit',year:years[last],periodEnd:periodEnds[last],
+   formula:'Operating margin (Yahoo TTM) x latest annual revenue'});
+ }
+ if(n&&ebitdaTtm!=null&&opMargin!=null&&revTtm!=null&&ebitdaTtm-opMargin*revTtm>0){
+  da[last]=ebitdaTtm-opMargin*revTtm;
+  derivedNotes.push({field:'da',year:years[last],periodEnd:periodEnds[last],
+   formula:'EBITDA (TTM) - operating margin x revenue (TTM)'});
+ }
+ const ocf=crore(raw(fin.operatingCashflow)),fcf=crore(raw(fin.freeCashflow));
+ if(n&&ocf!=null)cfo[last]=ocf;
+ if(n&&ocf!=null&&fcf!=null&&ocf-fcf>0){
+  capex[last]=ocf-fcf;
+  derivedNotes.push({field:'capex',year:years[last],periodEnd:periodEnds[last],
+   formula:'Operating cash flow (TTM) - free cash flow (TTM)'});
+ }
+ if(n&&raw(fin.grossProfits)!=null)grossProfit[last]=crore(raw(fin.grossProfits));
+ if(n&&netIncome[last]!=null&&shares)eps[last]=netIncome[last]/shares;
+ if(n&&raw(stats.lastDividendValue)!=null&&shares)dividends[last]=raw(stats.lastDividendValue)*shares;
+ derived.ebit=ebit.map((v,i)=>v!=null&&i===last);
+ derived.da=da.map((v,i)=>v!=null&&i===last);
+ derived.capex=capex.map((v,i)=>v!=null&&i===last);
+ // Basis-change detection: revenue jump far from net income jump means
+ // standalone/consolidated mixing or a merger, not organic growth.
+ let basisChange=null;
+ if(n>=2&&revenue[last]>0&&revenue[last-1]>0&&netIncome[last]>0&&netIncome[last-1]>0){
+  const rg=revenue[last]/revenue[last-1]-1,ng=netIncome[last]/netIncome[last-1]-1;
+  if(Math.abs(rg)>0.5&&Math.abs(rg-ng)>0.4)basisChange={year:years[last],revenueGrowth:rg,netIncomeGrowth:ng,
+   note:`Revenue growth of ${(rg*100).toFixed(0)}% in ${years[last]} against net income growth of ${(ng*100).toFixed(0)}% indicates a reporting basis change (standalone to consolidated) or merger in the vendor summary, not organic growth. That jump is excluded from growth assumptions. Verify against the BSE/NSE filing before sign-off.`};
+ }
+ const debt=crore(raw(fin.totalDebt)),cash=crore(raw(fin.totalCash));
+ const equity=raw(stats.bookValue)!=null&&shares?raw(stats.bookValue)*shares:null;
+ const src=(tag,end,derivedFlag=false,formula=null)=>({tag,namespace:'Yahoo Finance',form:'Annual results summary (vendor, not XBRL)',
+  filed:'',end,start:null,accession:'',derived:derivedFlag,...(formula?{formula}:{}),
+  url:`https://finance.yahoo.com/quote/${encodeURIComponent(symbol)}/financials/`});
+ const sources={
+  revenue:periodEnds.map(e=>src('totalRevenue',e)),
+  netIncome:periodEnds.map(e=>src('netIncome',e)),
+  ebit:ebit.map((v,i)=>v==null?null:src('operatingMargins x totalRevenue',periodEnds[i],true,'Operating margin (TTM) x latest annual revenue')),
+  da:da.map((v,i)=>v==null?null:src('ebitda - operating income (TTM)',periodEnds[i],true,'EBITDA (TTM) - operating margin x revenue (TTM)')),
+  capex:capex.map((v,i)=>v==null?null:src('operatingCashflow - freeCashflow (TTM)',periodEnds[i],true,'Operating cash flow (TTM) - free cash flow (TTM)')),
+  cfo:cfo.map((v,i)=>v==null?null:src('operatingCashflow (TTM)',periodEnds[i])),
+  grossProfit:grossProfit.map((v,i)=>v==null?null:src('grossProfits (TTM)',periodEnds[i])),
+  eps:eps.map((v,i)=>v==null?null:src('netIncome / sharesOutstanding',periodEnds[i],true,'Latest net income / shares outstanding')),
+  shares:periodEnds.map(e=>src('sharesOutstanding',e,!!sharesFormula,sharesFormula)),
+  cash:[src('totalCash',periodEnds[last])],debt:[src('totalDebt',periodEnds[last])],
+  equity:[src('bookValue x sharesOutstanding',periodEnds[last],true,'Book value per share x shares outstanding')],
+  minorities:[null]};
+ const missing=[];
+ if(!revenue.length||revenue[last]==null)missing.push('revenue');
+ if(ebit[last]==null)missing.push('ebit');
+ if(netIncome[last]==null)missing.push('netIncome');
+ if(da[last]==null)missing.push('da');
+ if(capex[last]==null)missing.push('capex');
+ return{currency:'INR',unit:'crore',market:'IN',years,periodEnds,revenue,ebit,netIncome,da,capex,cfo,
+  grossProfit,rd:annual.map(()=>null),interest:annual.map(()=>null),taxExpense:annual.map(()=>null),
+  pretaxIncome:annual.map(()=>null),dividends,assets:annual.map(()=>null),currentAssets:annual.map(()=>null),
+  currentLiabilities:annual.map(()=>null),cashHistory:annual.map(()=>null),debtHistory:annual.map(()=>null),
+  equityHistory:annual.map(()=>null),cash,debt,netDebt:(debt||0)-(cash||0),equity,shares,eps,minorities:null,
+  derived,basisChange,beta:raw(stats.beta),riskFreeRate:0.068,equityRiskPremium:0.055,taxRate:0.2517,
+  sector:profile.industry||profile.sector||'',industry:profile.industry||'',
+  dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing,derived:derivedNotes,basisChange,
+   note:(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':'')+'India figures are a vendor annual summary in INR crore, not exchange XBRL. Latest EBIT, depreciation and capex are derived from TTM margins and cash flow, formulas shown. History for those three is not in the free vendor summary. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.'},
+  sources,roe:raw(fin.returnOnEquity)};
+}
+async function yahooCrumb(){
+ let cookie='';
+ try{const r=await fetch('https://fc.yahoo.com',{headers:{'user-agent':'Mozilla/5.0'}});
+  cookie=(r.headers.get('set-cookie')||'').split(';')[0];}catch(e){}
+ const r=await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb',
+  {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}});
+ return{crumb:await r.text(),cookie};
+}
+async function indiaCompany(symbol){
+ const sym=symbol.toUpperCase();
+ const chart=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+  {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json()).catch(()=>null);
+ const meta=chart?.chart?.result?.[0]?.meta||{};
+ const {crumb,cookie}=await yahooCrumb();
+ const mods='incomeStatementHistory,balanceSheetHistory,cashflowStatementHistory,price,assetProfile,defaultKeyStatistics,financialData,summaryDetail';
+ let qs=null,fin=null;
+ for(let attempt=0;attempt<2;attempt++){
+  qs=await fetch(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${mods}&crumb=${encodeURIComponent(crumb)}`,
+   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}}).then(r=>r.json()).catch(()=>null);
+  let fx=1;
+  const fc=qs?.quoteSummary?.result?.[0]?.financialData?.financialCurrency;
+  if(fc&&fc!=='INR'){
+   const fxChart=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
+    {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json()).catch(()=>null);
+   fx=fxChart?.chart?.result?.[0]?.meta?.regularMarketPrice||1;
+  }
+  fin=buildIndiaFinancials(qs,sym,fx);
+  if(fin.revenue.length&&fin.shares)break;
+ }
+ if(!fin.revenue.length)throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
+ // Best-effort BSE filing link: scrip search plus latest results PDF.
+ const filings=[];
+ try{
+  const base=sym.replace(/\.(NS|BO)$/,'');
+  const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
+   {headers:BSE_HEADERS}).then(r=>r.text());
+  const scrip=html.match(/liclick\('(\d+)'/)?.[1];
+  if(scrip){
+   const now=new Date(),from=new Date(now.getTime()-370*864e5);
+   const fmt=d=>d.toISOString().slice(0,10).replaceAll('-','');
+   const ann=await fetch(`https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w?pageno=1&strCat=Result&strPrevDate=${fmt(from)}&strScrip=${scrip}&strSearch=P&strToDate=${fmt(now)}&strType=C&subcategory=-1`,
+    {headers:BSE_HEADERS}).then(r=>r.json()).catch(()=>null);
+   for(const row of (ann?.Table||[]).slice(0,3))if(row.ATTACHMENTNAME)
+    filings.push({form:'BSE financial results',filed:(row.DT_TM||'').slice(0,10),accession:row.NEWSID||'',
+     url:'https://www.bseindia.com/xml-data/corpfiling/AttachLive/'+row.ATTACHMENTNAME});
+   fin.bseCode=scrip;
+  }
+ }catch(e){/* filing link is best effort, vendor figures still labelled */}
+ return{name:meta.longName||meta.shortName||sym,ticker:sym,cik:null,sic:'',
+  exchange:meta.fullExchangeName||(sym.endsWith('.BO')?'BSE':'NSE'),
+  ...fin,price:meta.regularMarketPrice||null,priceSource:'Yahoo Finance delayed quote',filings};
+}
+async function indiaSearch(q){
+ try{
+  const d=await fetch('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=12&newsCount=0',
+   {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json());
+  return(d.quotes||[]).filter(x=>['NSI','BSE'].includes(x.exchange)&&x.quoteType==='EQUITY')
+   .map(x=>({ticker:x.symbol,name:x.longname||x.shortname,cik:null,market:'IN',
+    exchange:x.exchDisp||(x.exchange==='NSI'?'NSE':'BSE')}));
+ }catch(e){return[];}
+}
+
 export default{async fetch(req,env){
  const url=new URL(req.url);const p=url.pathname;
  try{
   if(p==='/api/search'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const q=(url.searchParams.get('q')||'').toLowerCase();if(q.length<1)return json([]);
-   const all=await tickers();
-   return json(all.filter(x=>x.ticker.toLowerCase().includes(q)||x.title.toLowerCase().includes(q)).slice(0,12)
-    .map(x=>({ticker:x.ticker,name:x.title,cik:x.cik_str})));}
+   const [all,india]=await Promise.all([tickers(),indiaSearch(q)]);
+   const us=all.filter(x=>x.ticker.toLowerCase().includes(q)||x.title.toLowerCase().includes(q)).slice(0,8)
+    .map(x=>({ticker:x.ticker,name:x.title,cik:x.cik_str,market:'US',exchange:'US'}));
+   const exact=x=>x.ticker.toLowerCase().replace(/\.(ns|bo)$/,'')===q?0:1;
+   return json([...india,...us].sort((a,b)=>exact(a)-exact(b)).slice(0,14));}
   if(p==='/api/company'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
-   return json(await company(url.searchParams.get('cik'),url.searchParams.get('ticker')));}
+   const ticker=url.searchParams.get('ticker')||'';
+   if(url.searchParams.get('market')==='IN'||/\.(NS|BO)$/i.test(ticker))
+    return json(await indiaCompany(ticker));
+   return json(await company(url.searchParams.get('cik'),ticker));}
   if(p==='/api/reports'||p.startsWith('/api/reports/')){
    if(!env.DB)return json({error:'Database not configured. Create D1 and bind DB, see README.'},503);
    const u=await user(req,env);
