@@ -1,5 +1,6 @@
 // ResearchDesk Worker API. Pages serves public/, this handles /api/*
 // D1 binding: DB. Without DB, auth is unavailable (fail closed), EDGAR search still works.
+import {INDIA_STATIC,INDIA_STATIC_GENERATED_AT} from './india-static.js';
 const UA='ResearchDesk researchdesk@example.com';
 const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content-type':'application/json'}});
 // Annual-report PDFs are an enhancement, never a blocker: the company
@@ -1101,6 +1102,12 @@ export function mergeAnnualReports(fin,reports){
    ar.years.forEach((y,k)=>{
     const i=fin.years.indexOf(String(y));
     if(i<0||pair[k]==null||!isFinite(pair[k]))return;
+    // Per-field sanity for the two headline fields: a misparsed cell
+    // (e.g. a per-share value read as profit) must not overwrite a
+    // plausible vendor figure even when the report as a whole checks.
+    if((key==='revenue'||key==='netIncome')&&fin[key][i]>0&&pair[k]>0){
+     const r=pair[k]/fin[key][i];if(r<0.2||r>5)return;
+    }
     fin[key][i]=pair[k];
     if(fin.derived?.[key])fin.derived[key][i]=derivedFlag;
     if(fin.sources?.[key])fin.sources[key][i]=src(label,derivedFlag,formula);
@@ -1320,6 +1327,15 @@ export async function fetchAnnualReportPdf(row,scrip,{timeoutMs=12000,
 // small race slack in fetchAnnualReportPdf.
 export async function indiaAnnualReports(symbol,fin={},opts={}){
  const base=symbol.replace(/\.(NS|BO)$/i,'').toUpperCase();
+ // Pre-parsed static data for the embedded majors: instant, no PDF
+ // download or parse at request time. bypassStatic is only for the
+ // offline generator and PDF-machinery tests.
+ if(!opts.bypassStatic){
+  const entry=INDIA_STATIC[base]||
+   Object.values(INDIA_STATIC).find(v=>v.scrip===base); // BSE-only numeric
+  if(entry?.reports?.length){fin.bseCode=entry.scrip;
+   return structuredClone(entry.reports);}
+ }
  if(annualReportCache.has(base))return annualReportCache.get(base);
  const db=opts.db||null;
  const deadline=Date.now()+(opts.budgetMs||ANNUAL_REPORT_WORK_BUDGET_MS);
@@ -1406,12 +1422,43 @@ async function yahooCrumb(){
 export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  const sym=symbol.toUpperCase();
  const started=Date.now();
+ // Fast path for the embedded majors: annual-report figures and the
+ // vendor cross-check snapshot are pre-parsed in src/india-static.js, so
+ // the only network call is the live price, capped at 800ms with the
+ // snapshot price as labelled fallback. No PDF parse, no quoteSummary.
+ if(!opts.bypassStatic){
+  const base=sym.replace(/\.(NS|BO)$/i,'');
+  const entry=INDIA_STATIC[base]||
+   Object.values(INDIA_STATIC).find(v=>v.scrip===base);
+  if(entry?.fin?.revenue?.length){
+   const chart=await fetchJsonWithTimeout(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+    {headers:{'user-agent':'Mozilla/5.0'}},opts.priceTimeoutMs||800).catch(()=>null);
+   const meta=chart?.chart?.result?.[0]?.meta||{};
+   const fin=structuredClone(entry.fin);
+   fin.bseCode=entry.scrip;
+   const reports=structuredClone(entry.reports||[]);
+   if(reports.length)mergeAnnualReports(fin,reports);
+   const filings=reports.map(r=>({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
+    filed:r.filed,accession:r.scrip,url:r.url}));
+   const livePrice=meta.regularMarketPrice||null;
+   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+    ` Annual-report figures were pre-parsed from the BSE filings on ${INDIA_STATIC_GENERATED_AT.slice(0,10)} and cross-checked against the vendor summary; no PDF is parsed at request time.`+
+    (livePrice?'':' Live price did not return within the response budget, so the snapshot price from that date is shown.');
+   return{name:meta.longName||meta.shortName||entry.name,ticker:sym,cik:null,sic:'',
+    exchange:meta.fullExchangeName||entry.exchange||(sym.endsWith('.BO')?'BSE':'NSE'),
+    ...fin,price:livePrice||entry.priceSnapshot||null,
+    priceSource:livePrice?'Yahoo Finance delayed quote'
+     :`Snapshot price ${INDIA_STATIC_GENERATED_AT.slice(0,10)} (live quote timed out)`,
+    filings,staticData:true};
+  }
+ }
  // Annual reports load in parallel with the vendor summary. The response
  // waits at most ANNUAL_REPORT_RESPONSE_BUDGET_MS from request start for
  // them; after that the labelled vendor summary returns and the bounded
  // background parse continues into the D1 cache for the next load.
  const holder={};
- const annualPromise=indiaAnnualReports(sym,holder,{db:env?.DB||null,budgetMs:opts.workBudgetMs}).catch(()=>[]);
+ const annualPromise=indiaAnnualReports(sym,holder,{db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic}).catch(()=>[]);
  const [chart,{crumb,cookie}]=await Promise.all([
   fetchJsonWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
    {headers:{'user-agent':'Mozilla/5.0'}},4000),
