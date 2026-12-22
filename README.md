@@ -78,9 +78,39 @@ India majors load instantly from pre-parsed static data (`src/india-static.js`):
 annual-report statements for the 49 embedded companies are parsed offline and
 shipped with the Worker, cross-checked against the vendor summary snapshot, so
 no PDF is downloaded or parsed at request time and only the live price is
-fetched (800ms cap, snapshot price as labelled fallback). Regenerate yearly
-when new annual reports file: `node scripts/build-india-static.mjs` (needs
-network access to BSE AttachHis and Yahoo; reuses complete entries). Companies
+fetched (800ms cap, snapshot price as labelled fallback).
+
+## Years roll forward automatically
+No year is hardcoded anywhere: the latest actual year in the UI, report and
+PPT is always the last year of the loaded history.
+- US: financials are fetched live from SEC EDGAR on every load, so a new
+  10-K/20-F/40-F enters the history as soon as its XBRL facts publish. Each
+  load compares the latest annual filing in EDGAR submissions with the
+  latest period in the financials and flags visibly if a newer filing
+  exists that the facts do not yet show. The ticker list refreshes daily.
+- India: annual reports for the year ending 31 March are due by 1 October.
+  Once a newer year is due (or the static snapshot is over six months
+  old), loading a major queues a background BSE discovery and parse,
+  throttled to one attempt a day per company; the parsed new year is
+  cached in D1 and merged on the next load, extending the year axis even
+  if the vendor summary has not rolled forward yet. Non-embedded
+  companies re-check the same way when their cached report falls behind
+  the due year. Freshness status (current, update due, stale, newer
+  filing available) travels in `dataQuality.freshness` and is shown in
+  the UI, report appendix and PPT appendix.
+- Weekly cron (recommended): Pages cannot run cron triggers, so deploy
+  the same Worker separately with `wrangler.cron.toml` (paste the same D1
+  database_id first): `npx wrangler deploy --config wrangler.cron.toml`.
+  It refreshes a rotating slice of stale majors and cached companies
+  every Monday, so new annual reports are picked up even if nobody
+  loads the company. Without the cron Worker, the on-load background
+  refresh still updates every company that gets opened.
+- Static snapshot refresh (optional, yearly): regenerate
+  `src/india-static.js` with `node scripts/build-india-static.mjs` after
+  adding the new BSE filing names to `INDIA_ANNUAL_REPORTS` in
+  `src/worker.js`; the generator warns when the embedded index falls
+  behind the due year and never reuses an entry whose latest report is
+  older than the index. The live D1 refresh above does not depend on it. Companies
 outside the embedded index (for example SUZLON) return the labelled vendor
 summary first inside a 1.9 second response budget: the Yahoo crumb is cached
 in the isolate and warmed during search, quoteSummary races two hosts, and

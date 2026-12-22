@@ -1,0 +1,23 @@
+# Separate free Worker for the weekly India annual-report refresh.
+# Cloudflare Pages cannot run cron triggers, so this deploys the same
+# src/worker.js as a standalone Worker with a scheduled handler that
+# re-discovers newly filed BSE annual reports for stale majors and
+# cached companies and writes them into the shared D1 cache. The next
+# site load then merges the new year automatically.
+# Deploy: npx wrangler deploy --config wrangler.cron.toml
+# (paste the same D1 database_id as the Pages project first)
+name = "researchdesk-refresh"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[triggers]
+# Mondays 02:17 UTC (07:47 IST), weekly. Each run refreshes a rotating
+# slice of stale majors, so every major is re-checked within weeks and
+# immediately in the May-Sep annual-report filing season after deploy.
+crons = ["17 2 * * 1"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "researchdesk"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
