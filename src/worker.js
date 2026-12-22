@@ -2,6 +2,35 @@
 // D1 binding: DB. Without DB, auth is unavailable (fail closed), EDGAR search still works.
 const UA='ResearchDesk researchdesk@example.com';
 const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content-type':'application/json'}});
+// Annual-report PDFs are an enhancement, never a blocker: the company
+// response waits at most 8s for them, then returns the labelled vendor
+// summary while the bounded background parse finishes and caches in D1.
+export const ANNUAL_REPORT_RESPONSE_BUDGET_MS=8000;
+export const ANNUAL_REPORT_WORK_BUDGET_MS=25000;
+export const ANNUAL_REPORT_MAX_PDF_BYTES=24e6;
+export const ANNUAL_REPORT_CACHE_VERSION='ar-v2';
+const TIMEOUT=Symbol('timeout');
+export function withDeadline(promise,ms,fallback=TIMEOUT){
+ if(!(ms>0))return Promise.resolve(fallback);
+ let timer;
+ return Promise.race([Promise.resolve(promise),
+  new Promise(res=>{timer=setTimeout(()=>res(fallback),ms);})])
+  .finally(()=>clearTimeout(timer));
+}
+async function fetchWithTimeout(url,opts={},ms=5000){
+ const ctl=new AbortController();
+ const work=fetch(url,{...opts,signal:ctl.signal});
+ const out=await withDeadline(work,ms);
+ if(out===TIMEOUT){try{ctl.abort();}catch(e){}throw new Error('fetch timeout');}
+ return out;
+}
+async function fetchJsonWithTimeout(url,opts={},ms=5000){
+ const ctl=new AbortController();
+ const work=(async()=>{const r=await fetch(url,{...opts,signal:ctl.signal});return r.json();})();
+ const out=await withDeadline(work,ms);
+ if(out===TIMEOUT){try{ctl.abort();}catch(e){}return null;}
+ return out;
+}
 const enc=new TextEncoder();
 async function hashPw(pw,salt){
  const key=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
@@ -70,7 +99,7 @@ async function edgar(url){
  let lastErr;
  for(let attempt=0;attempt<3;attempt++){
   try{
-   const r=await fetch(url,{headers:{'User-Agent':UA,'Accept-Encoding':'gzip, deflate',Host:new URL(url).host}});
+   const r=await fetchWithTimeout(url,{headers:{'User-Agent':UA,'Accept-Encoding':'gzip, deflate',Host:new URL(url).host}},8000);
    if(r.ok)return r;
    lastErr=new Error('EDGAR '+r.status);
    if(r.status!==429&&r.status!==403&&r.status<500)throw lastErr;
@@ -80,7 +109,7 @@ async function edgar(url){
  throw lastErr||new Error('EDGAR request failed');
 }
 let tickersCache=null;
-async function tickers(){if(tickersCache)return tickersCache;const r=await edgar('https://www.sec.gov/files/company_tickers.json');tickersCache=Object.values(await r.json());return tickersCache;}
+async function tickers(){if(tickersCache)return tickersCache;const r=await edgar('https://www.sec.gov/files/company_tickers.json');const d=await withDeadline(r.json(),8000);if(d===TIMEOUT)throw new Error('EDGAR timeout');tickersCache=Object.values(d);return tickersCache;}
 
 // ---- EDGAR XBRL extraction ----
 // Companies switch XBRL tags over time (NVDA: RevenueFromContract... stops
@@ -392,8 +421,9 @@ export function buildFinancials(facts,cik){
 async function company(cik,ticker){
  const pad=String(cik).padStart(10,'0');
  const [sub,facts]=await Promise.all([
-  edgar(`https://data.sec.gov/submissions/CIK${pad}.json`).then(r=>r.json()),
-  edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${pad}.json`).then(r=>r.json())]);
+  withDeadline(edgar(`https://data.sec.gov/submissions/CIK${pad}.json`).then(r=>r.json()),15000),
+  withDeadline(edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${pad}.json`).then(r=>r.json()),15000)]);
+ if(sub===TIMEOUT||facts===TIMEOUT)throw new Error('EDGAR request timed out. Try again.');
  let fin=buildFinancials(facts,cik);
  // Successor holding companies (new CIK, no filing history yet, e.g. a
  // reorganised listing) carry no annual facts. Fall back to the predecessor
@@ -401,14 +431,14 @@ async function company(cik,ticker){
  if(!fin.revenue.length||fin.revenue.at(-1)==null){
   try{
    const queryName=String(sub.name||'').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/\b(holdings?|corp|corporation|inc|company|co)\b/gi,' ').replace(/\s+/g,' ').trim();
-   const atom=await edgar('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&company='+
-    encodeURIComponent(queryName)+'&type=10-K&dateb=&owner=include&count=10&output=atom').then(r=>r.text());
+   const atom=await withDeadline(edgar('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&company='+
+    encodeURIComponent(queryName)+'&type=10-K&dateb=&owner=include&count=10&output=atom').then(r=>r.text()),10000,'');
    const predCik=atom.match(/<cik>(\d+)<\/cik>/)?.[1];
    const predName=atom.match(/<conformed-name>([^<]+)<\/conformed-name>/)?.[1];
    if(predCik&&Number(predCik)!==Number(cik)){
     const predPad=String(predCik).padStart(10,'0');
-    const predFacts=await edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${predPad}.json`).then(r=>r.json());
-    const predFin=buildFinancials(predFacts,predCik);
+    const predFacts=await withDeadline(edgar(`https://data.sec.gov/api/xbrl/companyfacts/CIK${predPad}.json`).then(r=>r.json()),15000);
+    const predFin=predFacts===TIMEOUT?{revenue:[]}:buildFinancials(predFacts,predCik);
     if(predFin.revenue.length&&predFin.revenue.at(-1)!=null){
      fin=predFin;
      fin.dataQuality.predecessor={cik:Number(predCik),name:predName||null,
@@ -418,10 +448,10 @@ async function company(cik,ticker){
   }catch(e){/* keep original empty financials, missing fields stay flagged */}
  }
  let price=null,priceSource='n/a';
- try{const r=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':'Mozilla/5.0'}});
-  const d=await r.json();const meta=d?.chart?.result?.[0]?.meta;if(meta?.regularMarketPrice){price=meta.regularMarketPrice;priceSource='Yahoo Finance delayed quote';}}catch(e){}
- if(!price){try{const r=await fetch(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`);
-  const txt=await r.text();const line=txt.trim().split('\n')[1];if(line){const v=parseFloat(line.split(',')[6]);if(v>0){price=v;priceSource='Stooq delayed quote';}}}catch(e){}}
+ try{const r=await fetchWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':'Mozilla/5.0'}},4000);
+  const d=await withDeadline(r.json(),3000,{});const meta=d?.chart?.result?.[0]?.meta;if(meta?.regularMarketPrice){price=meta.regularMarketPrice;priceSource='Yahoo Finance delayed quote';}}catch(e){}
+ if(!price){try{const r=await fetchWithTimeout(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`,{},4000);
+  const txt=await withDeadline(r.text(),3000,'');const line=txt.trim().split('\n')[1];if(line){const v=parseFloat(line.split(',')[6]);if(v>0){price=v;priceSource='Stooq delayed quote';}}}catch(e){}}
  const recent=sub.filings?.recent;const filings=[];
  if(recent)for(let i=0;i<Math.min(8,recent.form.length);i++)filings.push({form:recent.form[i],filed:recent.filingDate[i],accession:recent.accessionNumber[i],
   url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${recent.accessionNumber[i].replaceAll('-','')}/${recent.primaryDocument[i]}`});
@@ -485,11 +515,21 @@ export function dedupeSearch(results,q=''){
 // bounded (file size, stream count, decompressed bytes) and every figure
 // taken from it is cross-checked before use; on any failure the caller
 // falls back to the vendor summary, labelled as such.
-async function inflatePdfStream(raw){
+async function inflatePdfStream(raw,maxOut=3e6){
  try{
   const ds=new DecompressionStream('deflate');
-  const out=await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
-  return new Uint8Array(out);
+  const reader=new Blob([raw]).stream().pipeThrough(ds).getReader();
+  const chunks=[];let total=0;
+  for(;;){
+   const{done,value}=await reader.read();
+   if(done)break;
+   total+=value.length;
+   if(total>maxOut){try{await reader.cancel();}catch(e){}return null;}
+   chunks.push(value);
+  }
+  const out=new Uint8Array(total);let at=0;
+  for(const c of chunks){out.set(c,at);at+=c.length;}
+  return out;
  }catch(e){return null;}
 }
 function parseCMap(text){
@@ -499,9 +539,9 @@ function parseCMap(text){
  for(const m of text.matchAll(/beginbf(?:char|range)[\s\S]*?<([0-9A-Fa-f]+)>/g))
   codeLen=Math.max(codeLen,m[1].length/2);
  const hexToStr=h=>{let out='';for(let i=0;i+4<=h.length;i+=4)out+=String.fromCharCode(parseInt(h.slice(i,i+4),16));return out;};
- for(const sec of text.matchAll(/beginbfchar([\s\S]*?)endbfchar/g))
+ for(const sec of text.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)){if(map.size>30000)break;
   for(const m of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g))
-   map.set(parseInt(m[1],16),hexToStr(m[2]));
+   map.set(parseInt(m[1],16),hexToStr(m[2]));}
  for(const sec of text.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)){
   for(const m of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g)){
    const lo=parseInt(m[1],16),hi=parseInt(m[2],16);
@@ -513,12 +553,16 @@ function parseCMap(text){
  }
  return{map,codeLen};
 }
-export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
- if(!bytes||bytes.length>maxBytes)return[];
+export async function extractPdfPages(bytes,{maxBytes=ANNUAL_REPORT_MAX_PDF_BYTES,maxStreams=1500,
+ maxPages=650,maxTotalInflated=48e6,deadline=Date.now()+12000,stats=null,earlyStop=true}={}){
+ const expired=()=>Date.now()>deadline;
+ if(stats)Object.assign(stats,{pagesScanned:0,totalPages:0,stoppedEarly:false,expired:false});
+ if(!bytes||bytes.length>maxBytes||expired()){if(stats)stats.expired=expired();return[];}
  const latin=new TextDecoder('latin1').decode(bytes);
  const objs=new Map();
- const re=/(\d+)\s+\d+\s+obj\b/g;let m;
+ const re=/(\d+)\s+\d+\s+obj\b/g;let m,scanned=0;
  while((m=re.exec(latin))){
+  if(++scanned%500===0&&expired()){if(stats)stats.expired=true;return[];}
   const start=m.index+m[0].length,end=latin.indexOf('endobj',start);
   if(end<0)break;
   objs.set(+m[1],{dict:latin.slice(start,Math.min(end,start+6000)),start,end});
@@ -533,17 +577,29 @@ export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
   let raw=bytes.subarray(ds,de);
   if(raw.at(-1)===10)raw=raw.subarray(0,-1);
   if(raw.at(-1)===13)raw=raw.subarray(0,-1);
-  if(/FlateDecode/.test(o.dict))return inflatePdfStream(raw);
+  if(/FlateDecode/.test(o.dict)){
+   if(inflatedTotal>=maxTotalInflated)return null;
+   const out=await inflatePdfStream(raw,Math.min(3e6,maxTotalInflated-inflatedTotal));
+   if(out)inflatedTotal+=out.length;
+   return out;
+  }
   if(/DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode/.test(o.dict))return null;
+  if(raw.length>3e6)return null;
   return raw;
  };
  // ToUnicode CMaps by object id, then font object id -> cmap.
  const cmapByObj=new Map();
- let streams=0;
- for(const[id,o]of objs){
-  if(streams>maxStreams)break;
-  if(!/stream/.test(latin.slice(o.start,Math.min(o.end,o.start+6000))))continue;
-  if(/\/Subtype\s*\/(Image|Type1C|CIDFontType\d|TrueType)/.test(o.dict)||/\/FontFile/.test(o.dict))continue;
+ let streams=0,inflatedTotal=0;
+ // Only streams a font actually references as ToUnicode are inflated;
+ // images, embedded fonts and unrelated streams are never decompressed.
+ const cmapIds=new Set();
+ for(const o of objs.values()){
+  const tu=o.dict.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
+  if(tu)cmapIds.add(+tu[1]);
+ }
+ for(const id of cmapIds){
+  if(streams>maxStreams||expired())break;
+  const o=objs.get(id);if(!o)continue;
   const b=await streamOf(o);streams++;
   if(!b||b.length>3e6)continue;
   const t=new TextDecoder('latin1').decode(b.subarray(0,Math.min(b.length,200000)));
@@ -605,8 +661,13 @@ export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
  };
  const pages=[];
  const pageObjs=[...objs.values()].filter(o=>/\/Type\s*\/Page(?![a-zA-Z])/.test(o.dict));
- for(const page of pageObjs){
-  if(pages.length>900)break;
+ if(stats)stats.totalPages=pageObjs.length;
+ const found={pl:false,bs:false,cf:false};let stopAfter=-1,totalRuns=0;
+ for(let pageIdx=0;pageIdx<pageObjs.length;pageIdx++){
+  const page=pageObjs[pageIdx];
+  if(pages.length>=maxPages)break;
+  if(expired()){if(stats)stats.expired=true;break;}
+  if(pageIdx&&pageIdx%20===0)await new Promise(res=>setTimeout(res,0)); // let timers/aborts fire
   const fonts=pageFonts(page);
   const contents=[];
   const carr=page.dict.match(/\/Contents\s*\[([^\]]*)\]/);
@@ -622,14 +683,16 @@ export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
   };
   const processContent=async(cid,fonts,offX,offY,depth)=>{
    const co=objs.get(cid);if(!co||depth>4)return;
-   const b=await streamOf(co);if(!b||b.length>5e6)return;
+   if(expired()||streams>maxStreams)return;
+   const b=await streamOf(co);streams++;if(!b||b.length>2.5e6)return;
    const t=new TextDecoder('latin1').decode(b);
    const xobjects=xobjectsOf(co);
    let font=null,x=0,y=0,lineX=0,lineY=0,scaleX=1,scaleY=1;
    let cmX=0,cmY=0;const stack=[];
    const tok=/\/([A-Za-z0-9_+-]+)\s+[\d.]+\s+Tf|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+Tm|(-?[\d.]+)\s+(-?[\d.]+)\s+T[dD]|T\*|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+cm|\/([A-Za-z0-9_+-]+)\s+Do|\bq\b|\bQ\b|<([0-9A-Fa-f\s]+)>\s*Tj|\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:[^\]]|\](?!\s*TJ))*)\]\s*TJ/g;
-   let tm;
+   let tm,tokens=0;
    while((tm=tok.exec(t))){
+    if(runs.length>3000||(++tokens%2000===0&&expired()))return;
     if(tm[1]){font=fonts[tm[1]]||null;continue;}
     if(tm[6]!==undefined){scaleX=Math.abs(+tm[2])||1;scaleY=Math.abs(+tm[5])||1;x=lineX=+tm[6];y=lineY=+tm[7];continue;}
     if(tm[8]!==undefined){lineX+=(+tm[8])*scaleX;lineY+=(+tm[9])*scaleY;x=lineX;y=lineY;continue;}
@@ -670,7 +733,24 @@ export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
    }
   };
   for(const cid of contents)await processContent(cid,fonts,0,0,0);
-  if(runs.length)pages.push(runs);
+  if(runs.length){pages.push(runs);totalRuns+=runs.length;}
+  if(stats)stats.pagesScanned=pageIdx+1;
+  if(totalRuns>120000)break; // pathological text layer: parse what we have
+  if(earlyStop&&stopAfter<0&&runs.length){
+   // Stop one page after the consolidated PL, balance sheet and cash
+   // flow statements are all located: the notes after them (often half
+   // the report) are never parsed. Must-have line items reject the
+   // table of contents, which lists the headings without figures.
+   const flat=runs.map(r=>r.text).join(' ').toLowerCase().replace(/[^a-z]/g,'');
+   if(!found.pl&&/(consolidatedstatementofprofitandloss|consolidatedprofitandlossaccount)/.test(flat)
+     &&/(revenuefromoperations|interestearned|totalincome)/.test(flat))found.pl=true;
+   if(!found.bs&&flat.includes('consolidatedbalancesheet')
+     &&/(totalassets|capitalandliabilities)/.test(flat))found.bs=true;
+   if(!found.cf&&/(consolidatedstatementofcashflows|consolidatedcashflowstatement)/.test(flat)
+     &&/(operatingactivities|cashflowsfromoperating)/.test(flat))found.cf=true;
+   if(found.pl&&found.bs&&found.cf)stopAfter=pageIdx+1;
+  }
+  if(stopAfter>=0&&pageIdx>=stopAfter){if(stats)stats.stoppedEarly=true;break;}
  }
  return pages;
 }
@@ -1139,52 +1219,161 @@ export const INDIA_ANNUAL_REPORTS={
  'VEDL':['500295',[[2026,'3725606c-05f5-40b2-b122-55c0a6e7bdd1.pdf','2026-06-19'],[2024,'d4d3e3bc-fe5a-4184-b181-b5455d60f11a.pdf','2024-06-18']]],
 };
 const annualReportCache=new Map();
-async function fetchAnnualReportPdf(row,scrip){
+export function _resetAnnualReportMemoryCache(){annualReportCache.clear();}
+// Parsed annual reports are cached in D1 keyed by filing file name (the
+// filing is immutable; parser version is part of the key). Failures are
+// negative-cached briefly so a too-large or slow PDF cannot make every
+// load wait: the vendor summary shows immediately on later loads, and a
+// background parse that later succeeds overwrites the failure row.
+let annualCacheTableReady=false;
+async function ensureAnnualReportCacheTable(db){
+ if(!db||annualCacheTableReady)return;
+ await db.prepare(`CREATE TABLE IF NOT EXISTS annual_report_cache(
+  cache_key TEXT PRIMARY KEY,symbol TEXT,scrip TEXT,report_year INTEGER,
+  file TEXT NOT NULL,url TEXT,filed TEXT,status TEXT NOT NULL,
+  parsed_json TEXT,retry_after INTEGER,created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL)`).run();
+ annualCacheTableReady=true;
+}
+const annualCacheKey=file=>ANNUAL_REPORT_CACHE_VERSION+':'+file;
+async function readAnnualReportCache(db,file){
+ if(!db)return null;
+ try{
+  await ensureAnnualReportCacheTable(db);
+  const row=await db.prepare(`SELECT status,parsed_json,retry_after,url,filed,scrip,report_year
+   FROM annual_report_cache WHERE cache_key=?`).bind(annualCacheKey(file)).first();
+  if(!row)return null;
+  if(row.status==='parsed'&&row.parsed_json){
+   const parsed=JSON.parse(row.parsed_json);
+   if(parsed&&parsed.fields&&typeof parsed.fields==='object')
+    return{status:'parsed',parsed,url:row.url,filed:row.filed,scrip:row.scrip,year:row.report_year};
+   return null;
+  }
+  if(row.status==='failed'&&row.retry_after>Date.now())return{status:'failed'};
+ }catch(e){/* cache is best effort */}
+ return null;
+}
+async function writeAnnualReportCache(db,{symbol,scrip,row,url,parsed}){
+ if(!db)return;
+ try{
+  await ensureAnnualReportCacheTable(db);
+  const now=Date.now();
+  const parsedJson=parsed?JSON.stringify(parsed):null;
+  if(parsedJson&&parsedJson.length>262144)return; // never bloat D1
+  await db.prepare(`INSERT INTO annual_report_cache(cache_key,symbol,scrip,report_year,file,url,filed,
+   status,parsed_json,retry_after,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+   ON CONFLICT(cache_key) DO UPDATE SET status=excluded.status,parsed_json=excluded.parsed_json,
+   retry_after=excluded.retry_after,url=excluded.url,filed=excluded.filed,updated_at=excluded.updated_at`)
+   .bind(annualCacheKey(row.file),symbol||null,scrip||null,row.year,row.file,url||null,row.filed||null,
+    parsed?'parsed':'failed',parsedJson,parsed?null:now+3600e3,now,now).run();
+ }catch(e){/* cache is best effort */}
+}
+// Download one annual-report PDF under a hard deadline and size cap, then
+// parse only the statement pages. Returns null on any failure; the race
+// guarantees return even if the network ignores the abort signal, and
+// the extractor deadline stops the CPU work behind the race.
+export async function fetchAnnualReportPdf(row,scrip,{timeoutMs=12000,
+ maxBytes=ANNUAL_REPORT_MAX_PDF_BYTES,stats=null}={}){
  const file=row.file.replace(/\.pdf\.pdf$/,'.pdf');
  const url='https://www.bseindia.com/xml-data/corpfiling/AttachHis/'+file;
- try{
+ const ctl=new AbortController();
+ const deadline=Date.now()+timeoutMs;
+ const work=(async()=>{
   const res=await fetch(url,{headers:{'User-Agent':BSE_HEADERS['User-Agent'],Referer:'https://www.bseindia.com/'},
-   signal:AbortSignal.timeout(25000)});
-  if(!res.ok)return null;
-  const bytes=new Uint8Array(await res.arrayBuffer());
-  if(bytes.length<10000||bytes.length>30e6)return null;
-  const parsed=parseAnnualReport(pdfLines(await extractPdfPages(bytes)),row.year);
+   signal:ctl.signal});
+  if(!res.ok){if(stats)stats.reason='http-'+res.status;return null;}
+  const declared=+res.headers.get('content-length')||0;
+  if(declared>maxBytes){if(stats)stats.reason='too-large';
+   try{await res.body?.cancel();}catch(e){}return null;}
+  let bytes;
+  if(res.body?.getReader){
+   const reader=res.body.getReader();const chunks=[];let total=0;
+   for(;;){
+    const{done,value}=await reader.read();
+    if(done)break;
+    total+=value.length;
+    if(total>maxBytes){if(stats)stats.reason='too-large';
+     try{await reader.cancel();}catch(e){}return null;}
+    chunks.push(value);
+   }
+   bytes=new Uint8Array(total);let at=0;
+   for(const c of chunks){bytes.set(c,at);at+=c.length;}
+  }else{
+   bytes=new Uint8Array(await res.arrayBuffer());
+   if(bytes.length>maxBytes){if(stats)stats.reason='too-large';return null;}
+  }
+  if(bytes.length<10000){if(stats)stats.reason='too-small';return null;}
+  const pages=await extractPdfPages(bytes,{maxBytes,deadline:deadline-250,stats});
+  const parsed=parseAnnualReport(pdfLines(pages),row.year);
+  if(!parsed&&stats)stats.reason=stats.reason||'unparsed';
   return parsed?{year:row.year,url,filed:row.filed,scrip,parsed}:null;
- }catch(e){return null;}
+ })().catch(e=>{if(stats)stats.reason=stats.reason||String(e?.name||e);return null;});
+ const out=await withDeadline(work,timeoutMs);
+ if(out===TIMEOUT){if(stats)stats.reason='timeout';
+  try{ctl.abort();}catch(e){}return null;}
+ return out;
 }
-export async function indiaAnnualReports(symbol,fin={}){
+// Resolve annual reports for one company inside a strict work budget.
+// Latest report first, sequentially (parallel 20MB+ PDFs exhaust Worker
+// memory), each with the remaining budget; D1 cache hits skip the PDF
+// entirely. Never throws and never runs past budgetMs by more than the
+// small race slack in fetchAnnualReportPdf.
+export async function indiaAnnualReports(symbol,fin={},opts={}){
  const base=symbol.replace(/\.(NS|BO)$/i,'').toUpperCase();
  if(annualReportCache.has(base))return annualReportCache.get(base);
- let out=[];
+ const db=opts.db||null;
+ const deadline=Date.now()+(opts.budgetMs||ANNUAL_REPORT_WORK_BUDGET_MS);
+ const remaining=()=>deadline-Date.now();
+ let out=[],newestYear=null;
+ const loadRows=async(rows,scrip)=>{
+  const got=[];
+  for(let i=0;i<rows.length;i++){
+   const row=rows[i];
+   if(remaining()<300)break;
+   const cached=await readAnnualReportCache(db,row.file.replace(/\.pdf\.pdf$/,'.pdf'));
+   if(cached?.status==='parsed'){
+    got.push({year:row.year,url:cached.url,filed:cached.filed||row.filed,scrip,parsed:cached.parsed});
+    continue;
+   }
+   if(cached?.status==='failed')continue; // negative cache: vendor shows now
+   if(remaining()<300)break;
+   // Reserve time for the older report only when this is the latest.
+   const reserve=i===0&&rows.length>1&&remaining()>9000?4000:0;
+   const timeoutMs=Math.max(200,Math.min(remaining()-reserve,16000));
+   const rep=await fetchAnnualReportPdf(row,scrip,{timeoutMs});
+   await writeAnnualReportCache(db,{symbol:base,scrip,row,
+    url:'https://www.bseindia.com/xml-data/corpfiling/AttachHis/'+row.file.replace(/\.pdf\.pdf$/,'.pdf'),
+    parsed:rep?.parsed||null});
+   if(rep)got.push(rep);
+  }
+  return got.sort((a,b)=>b.year-a.year);
+ };
  // 1) Embedded index: direct AttachHis PDF fetch, no BSE API call, so
  //    Cloudflare egress blocking api.bseindia.com cannot break majors.
  const embedded=INDIA_ANNUAL_REPORTS[base]||
   Object.values(INDIA_ANNUAL_REPORTS).find(v=>v[0]===base); // BSE-only numeric ticker
  if(embedded){
   fin.bseCode=embedded[0];
-  const rows=embedded[1].map(([year,file,filed])=>({year,file,filed}));
-  const got=await Promise.all(rows.map(r=>fetchAnnualReportPdf(r,embedded[0])));
-  out=got.filter(Boolean).sort((a,b)=>b.year-a.year);
+  const rows=embedded[1].map(([year,file,filed])=>({year,file,filed}))
+   .sort((a,b)=>b.year-a.year);
+  newestYear=rows[0]?.year??null;
+  out=await loadRows(rows,embedded[0]);
  }
  // 2) API discovery for companies outside the embedded index (works
  //    where egress is not blocked; vendor fallback stays labelled).
- if(!out.length){
+ if(!out.length&&remaining()>3000){
   try{
-   const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
-    {headers:BSE_HEADERS,signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.text():'');
-   // Entries are JSON-escaped HTML: liclick('500325',...) with the exact
-   // symbol in the span, <span><strong>RELIANCE</strong>. Match the span
-   // symbol so RELIANCE does not resolve to Reliance Infrastructure and
-   // MARUTI does not resolve to Maruti Global.
+   const html=await withDeadline(fetchWithTimeout('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
+    {headers:BSE_HEADERS},Math.min(4000,remaining()-2000)).then(r=>r.ok?r.text():'').catch(()=>''),Math.min(4500,remaining()-1500),'');
    let scrip=/^\d{5,6}$/.test(base)?base:null;
    for(const e of html.split('<li')){
     const c=e.match(/liclick\('(\d+)'/),sym=e.match(/<span><strong>([^<]+)<\/strong>/);
     if(c&&sym&&sym[1].trim().toUpperCase()===base){scrip=c[1];break;}
    }
-   if(scrip){
+   if(scrip&&remaining()>2000){
     fin.bseCode=scrip;
-    const list=await fetch('https://api.bseindia.com/BseIndiaAPI/api/AnnualReport/w?scripcode='+scrip,
-     {headers:BSE_HEADERS,signal:AbortSignal.timeout(15000)}).then(r=>r.ok?r.json():null).catch(()=>null);
+    const list=await withDeadline(fetchWithTimeout('https://api.bseindia.com/BseIndiaAPI/api/AnnualReport/w?scripcode='+scrip,
+     {headers:BSE_HEADERS},Math.min(4000,remaining()-1500)).then(r=>r.ok?r.json():null).catch(()=>null),Math.min(4500,remaining()-1000),null);
     const rows=(list?.Table||[]).map(r=>({year:+r.year,
       file:String(r.file_name||'').replace(/\\/g,''),filed:(r.dt_tm||'').slice(0,10)}))
      .filter(r=>r.year&&/\.pdf(\.pdf)?$/.test(r.file))
@@ -1193,49 +1382,73 @@ export async function indiaAnnualReports(symbol,fin={}){
     for(const r of rows)if(!byYear.has(r.year))byYear.set(r.year,r);
     const years=[...byYear.keys()].sort((a,b)=>b-a);
     const wanted=[years[0],years.find(y=>y===years[0]-2)].filter(Boolean).map(y=>byYear.get(y));
-    const got=await Promise.all(wanted.map(r=>fetchAnnualReportPdf(r,scrip)));
-    out=got.filter(Boolean).sort((a,b)=>b.year-a.year);
+    newestYear=wanted[0]?.year??null;
+    out=await loadRows(wanted,scrip);
    }
   }catch(e){/* annual report is best effort, vendor fallback labelled */}
  }
- if(out.length)annualReportCache.set(base,out); // never cache a failure
+ // Memory-cache only a complete result; a partial one must not block
+ // retrying the newest report on the next load in this isolate.
+ if(out.length&&(newestYear==null||out.some(r=>r.year===newestYear)))
+  annualReportCache.set(base,out);
  return out;
 }
 async function yahooCrumb(){
  let cookie='';
- try{const r=await fetch('https://fc.yahoo.com',{headers:{'user-agent':'Mozilla/5.0'}});
+ try{const r=await fetchWithTimeout('https://fc.yahoo.com',{headers:{'user-agent':'Mozilla/5.0'}},3000);
   cookie=(r.headers.get('set-cookie')||'').split(';')[0];}catch(e){}
- const r=await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb',
-  {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}});
- return{crumb:await r.text(),cookie};
+ try{
+  const r=await fetchWithTimeout('https://query1.finance.yahoo.com/v1/test/getcrumb',
+   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}},3000);
+  return{crumb:await withDeadline(r.text(),2000,''),cookie};
+ }catch(e){return{crumb:'',cookie};}
 }
-async function indiaCompany(symbol){
+export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  const sym=symbol.toUpperCase();
- const chart=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
-  {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json()).catch(()=>null);
+ const started=Date.now();
+ // Annual reports load in parallel with the vendor summary. The response
+ // waits at most ANNUAL_REPORT_RESPONSE_BUDGET_MS from request start for
+ // them; after that the labelled vendor summary returns and the bounded
+ // background parse continues into the D1 cache for the next load.
+ const holder={};
+ const annualPromise=indiaAnnualReports(sym,holder,{db:env?.DB||null,budgetMs:opts.workBudgetMs}).catch(()=>[]);
+ const [chart,{crumb,cookie}]=await Promise.all([
+  fetchJsonWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+   {headers:{'user-agent':'Mozilla/5.0'}},4000),
+  withDeadline(yahooCrumb(),4500,{crumb:'',cookie:''})]);
  const meta=chart?.chart?.result?.[0]?.meta||{};
- const {crumb,cookie}=await yahooCrumb();
  const mods='incomeStatementHistory,balanceSheetHistory,cashflowStatementHistory,price,assetProfile,defaultKeyStatistics,financialData,summaryDetail';
  let qs=null,fin=null;
  for(let attempt=0;attempt<2;attempt++){
-  qs=await fetch(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${mods}&crumb=${encodeURIComponent(crumb)}`,
-   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}}).then(r=>r.json()).catch(()=>null);
+  qs=await fetchJsonWithTimeout(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${mods}&crumb=${encodeURIComponent(crumb)}`,
+   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}},6000);
   let fx=1;
   const fc=qs?.quoteSummary?.result?.[0]?.financialData?.financialCurrency;
   if(fc&&fc!=='INR'){
-   const fxChart=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
-    {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json()).catch(()=>null);
+   const fxChart=await fetchJsonWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
+    {headers:{'user-agent':'Mozilla/5.0'}},3000);
    fx=fxChart?.chart?.result?.[0]?.meta?.regularMarketPrice||1;
   }
   fin=buildIndiaFinancials(qs,sym,fx);
   if(fin.revenue.length&&fin.shares)break;
+  if(Date.now()-started>7000)break; // never let vendor retries hang the load
  }
- if(!fin.revenue.length)throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
+ if(!fin.revenue.length){
+  try{ctx?.waitUntil?.(annualPromise);}catch(e){}
+  throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
+ }
  // Company published annual reports from BSE: parse consolidated
  // statements and override the vendor summary where they cross-check.
  const filings=[];
- const reports=await indiaAnnualReports(sym,fin).catch(()=>[]);
- if(reports.length){
+ const waitMs=(opts.responseBudgetMs||ANNUAL_REPORT_RESPONSE_BUDGET_MS)-(Date.now()-started);
+ const reports=waitMs>50?await withDeadline(annualPromise,waitMs):TIMEOUT;
+ if(reports===TIMEOUT){
+  try{ctx?.waitUntil?.(annualPromise);}catch(e){}
+  fin.annualReportPending=true;
+  if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+   ' The company annual report did not finish loading within the response budget, so the vendor summary is shown for this load; the parsed report is cached for the next load if parsing succeeds.';
+ }else if(reports.length){
+  if(holder.bseCode)fin.bseCode=holder.bseCode;
   mergeAnnualReports(fin,reports);
   for(const r of reports)filings.push({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
    filed:r.filed,accession:r.scrip,url:r.url});
@@ -1246,15 +1459,16 @@ async function indiaCompany(symbol){
 }
 async function indiaSearch(q){
  try{
-  const d=await fetch('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
-   {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json());
+  const d=await fetchJsonWithTimeout('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
+   {headers:{'user-agent':'Mozilla/5.0'}},4000);
+  if(!d)return[];
   return(d.quotes||[]).filter(x=>['NSI','BSE'].includes(x.exchange)&&x.quoteType==='EQUITY')
    .map(x=>({ticker:x.symbol,name:x.longname||x.shortname,cik:null,market:'IN',
     exchange:x.exchDisp||(x.exchange==='NSI'?'NSE':'BSE')}));
  }catch(e){return[];}
 }
 
-export default{async fetch(req,env){
+export default{async fetch(req,env,ctx=null){
  const url=new URL(req.url);const p=url.pathname;
  try{
   if(p==='/api/search'){
@@ -1268,7 +1482,7 @@ export default{async fetch(req,env){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const ticker=url.searchParams.get('ticker')||'';
    if(url.searchParams.get('market')==='IN'||/\.(NS|BO)$/i.test(ticker))
-    return json(await indiaCompany(ticker));
+    return json(await indiaCompany(ticker,env,ctx));
    return json(await company(url.searchParams.get('cik'),ticker));}
   if(p==='/api/reports'||p.startsWith('/api/reports/')){
    if(!env.DB)return json({error:'Database not configured. Create D1 and bind DB, see README.'},503);

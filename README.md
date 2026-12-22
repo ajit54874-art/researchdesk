@@ -53,6 +53,7 @@ npx wrangler d1 create researchdesk
 # paste the database_id it prints into wrangler.toml
 npx wrangler d1 execute researchdesk --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute researchdesk --remote --file=migrations/0002_saved_reports.sql
+npx wrangler d1 execute researchdesk --remote --file=migrations/0003_annual_report_cache.sql
 npx wrangler pages project create researchdesk
 npx wrangler pages secret put OWNER_SETUP_CODE --project-name researchdesk
 npx wrangler pages deploy public --project-name researchdesk
@@ -68,9 +69,12 @@ In Cloudflare dashboard: Workers and Pages, Create, Pages, Connect to Git,
 select the GitHub repo, build command empty, output directory `public`,
 then add D1 binding DB and secret OWNER_SETUP_CODE in Settings.
 Every push to main then auto-deploys. For an existing deployment, run
-`migrations/0002_saved_reports.sql` against the remote D1 database before or
-with the code deploy. The Worker also creates the table if it is missing, so
-the library does not break if code lands first.
+`migrations/0002_saved_reports.sql` and `migrations/0003_annual_report_cache.sql`
+against the remote D1 database before or with the code deploy. The Worker also
+creates both tables if they are missing, so nothing breaks if code lands first.
+India annual-report PDFs load under an 8 second response budget: after that the
+labelled vendor summary returns, the bounded background parse finishes into the
+D1 `annual_report_cache`, and the next load reads the parsed report from cache.
 
 ## Local test
 ```bash

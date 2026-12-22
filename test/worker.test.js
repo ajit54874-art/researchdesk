@@ -319,3 +319,205 @@ test('embedded BSE annual report index covers majors without API discovery',()=>
   }
  }
 });
+
+import {withDeadline,fetchAnnualReportPdf,extractPdfPages,pdfLines,indiaAnnualReports,
+ indiaCompany,_resetAnnualReportMemoryCache,ANNUAL_REPORT_RESPONSE_BUDGET_MS,
+ ANNUAL_REPORT_MAX_PDF_BYTES} from '../src/worker.js';
+
+// Minimal text-layer PDF: one content stream per page, label column at
+// x=50 and value column at x=450, like a two-column statement page.
+function makePdf(pages){
+ const esc=t=>t.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');
+ let objs=[],nextId=1;const pageIds=[];
+ for(const lines of pages){
+  const content=lines.map(([x,y,text])=>
+   `BT /F1 12 Tf 1 0 0 1 ${x} ${y} Tm (${esc(text)}) Tj ET`).join('\n');
+  const cid=nextId++,pid=nextId++;
+  objs.push([cid,`<< /Length ${content.length} >>\nstream\n${content}\nendstream`]);
+  objs.push([pid,`<< /Type /Page /Parent 999 0 R /MediaBox [0 0 612 792] `+
+   `/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> `+
+   `/Contents ${cid} 0 R >>`]);
+  pageIds.push(pid);
+ }
+ let out='%PDF-1.4\n';
+ for(const[id,body]of objs.sort((a,b)=>a[0]-b[0]))out+=`${id} 0 obj\n${body}\nendobj\n`;
+ out+='%%EOF\n%'+'x'.repeat(12000)+'\n'; // past the minimum-size guard
+ return new TextEncoder().encode(out);
+}
+const statementPages=()=>[
+ [[50,700,'Consolidated Statement of Profit and Loss'],[50,690,'(Rs in crore)'],
+  [50,660,'Revenue from operations'],[450,660,'1,000 900'],
+  [50,650,'Other income'],[450,650,'50 40'],
+  [50,640,'Finance costs'],[450,640,'30 25'],
+  [50,630,'Depreciation and amortisation expense'],[450,630,'80 70'],
+  [50,620,'Profit before tax'],[450,620,'240 200'],
+  [50,610,'Tax expense'],[450,610,'60 50'],
+  [50,600,'Profit for the year'],[450,600,'180 150'],
+  [50,590,'Owners of the parent'],[450,590,'170 140']],
+ [[50,700,'Consolidated Balance Sheet'],
+  [50,660,'Cash and cash equivalents'],[450,660,'300 250'],
+  [50,650,'Borrowings'],[450,650,'400 380'],
+  [50,640,'Total equity'],[450,640,'900 800'],
+  [50,630,'Total assets'],[450,630,'2,000 1,800']],
+ [[50,700,'Consolidated Statement of Cash Flows'],
+  [50,660,'Net cash generated from operating activities'],[450,660,'260 220'],
+  [50,650,'Purchase of property, plant and equipment'],[450,650,'(120) (100)']]];
+const fillerPages=n=>Array.from({length:n},(_,i)=>[[50,700,'Notes to accounts filler '+(i+1)]]);
+
+test('deadline race falls back instead of hanging (simulated timeout)',async()=>{
+ const started=Date.now();
+ const out=await withDeadline(new Promise(()=>{}),30,'vendor-fallback');
+ assert.equal(out,'vendor-fallback');
+ assert.ok(Date.now()-started<1000,'returned promptly');
+ assert.equal(await withDeadline(Promise.resolve(42),1000,'x'),42);
+ assert.equal(ANNUAL_REPORT_RESPONSE_BUDGET_MS,8000);
+ assert.ok(ANNUAL_REPORT_MAX_PDF_BYTES<=24e6);
+});
+test('annual PDF fetch times out even when network ignores abort',async()=>{
+ const realFetch=globalThis.fetch;
+ globalThis.fetch=()=>new Promise(()=>{}); // hangs, ignores signal
+ try{
+  const stats={};const started=Date.now();
+  const out=await fetchAnnualReportPdf({year:2026,file:'x.pdf',filed:'2026-01-01'},'500325',
+   {timeoutMs:40,stats});
+  assert.equal(out,null);
+  assert.equal(stats.reason,'timeout');
+  assert.ok(Date.now()-started<1000);
+ }finally{globalThis.fetch=realFetch;}
+});
+test('annual PDF size cap rejects declared and streamed oversize',async()=>{
+ const realFetch=globalThis.fetch;
+ try{
+  globalThis.fetch=async()=>new Response(new Uint8Array(20000),
+   {headers:{'content-length':'99000000'}});
+  let stats={};
+  assert.equal(await fetchAnnualReportPdf({year:2026,file:'x.pdf'},'1',
+   {timeoutMs:1000,maxBytes:1e6,stats}),null);
+  assert.equal(stats.reason,'too-large');
+  globalThis.fetch=async()=>new Response(new Uint8Array(20000));
+  stats={};
+  assert.equal(await fetchAnnualReportPdf({year:2026,file:'x.pdf'},'1',
+   {timeoutMs:1000,maxBytes:5000,stats}),null);
+  assert.equal(stats.reason,'too-large');
+ }finally{globalThis.fetch=realFetch;}
+});
+test('PDF extractor parses statement pages only and stops before notes',async()=>{
+ const bytes=makePdf([...statementPages(),...fillerPages(30)]);
+ const stats={};
+ const pages=await extractPdfPages(bytes,{stats,deadline:Date.now()+5000});
+ assert.equal(stats.totalPages,33);
+ assert.equal(stats.stoppedEarly,true);
+ assert.ok(stats.pagesScanned<=5,'scanned '+stats.pagesScanned+' of 33 pages');
+ const parsed=parseAnnualReport(pdfLines(pages),2026);
+ assert.deepEqual(parsed.fields.revenue,[1000,900]);
+ assert.deepEqual(parsed.fields.capex,[120,100]);
+ // Expired deadline and size cap return immediately, never hang.
+ const expiredStats={};
+ assert.deepEqual(await extractPdfPages(bytes,{stats:expiredStats,deadline:Date.now()-1}),[]);
+ assert.equal(expiredStats.expired,true);
+ assert.deepEqual(await extractPdfPages(bytes,{maxBytes:10}),[]);
+});
+class MockCacheDB{
+ constructor(){this.rows=new Map();}
+ prepare(sql){
+  const run=async(args=[])=>this.execute(sql,args,'run');
+  const first=async(args=[])=>this.execute(sql,args,'first');
+  return{run:()=>run(),first:()=>first(),
+   bind:(...args)=>({run:()=>run(args),first:()=>first(args)})};
+ }
+ execute(sql,args,mode){
+  const q=sql.replace(/\s+/g,' ');
+  if(q.startsWith('CREATE TABLE'))return{meta:{changes:0}};
+  if(q.includes('FROM annual_report_cache')){
+   const r=this.rows.get(args[0]);if(!r)return null;
+   return{status:r.status,parsed_json:r.parsed_json,retry_after:r.retry_after,
+    url:r.url,filed:r.filed,scrip:r.scrip,report_year:r.report_year};
+  }
+  if(q.startsWith('INSERT INTO annual_report_cache')){
+   const[cache_key,symbol,scrip,report_year,file,url,filed,status,parsed_json,
+    retry_after,created_at,updated_at]=args;
+   this.rows.set(cache_key,{cache_key,symbol,scrip,report_year,file,url,filed,
+    status,parsed_json,retry_after,created_at,updated_at});
+   return{meta:{changes:1}};
+  }
+  throw new Error('Unhandled mock SQL: '+q);
+ }
+}
+test('parsed annual reports cache in D1 and later loads skip the PDF',async()=>{
+ const realFetch=globalThis.fetch;const db=new MockCacheDB();
+ const pdf=makePdf([...statementPages(),...fillerPages(3)]);
+ let fetches=0;
+ globalThis.fetch=async()=>{fetches++;return new Response(pdf.slice());};
+ try{
+  _resetAnnualReportMemoryCache();
+  const first=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000});
+  assert.equal(first.length,2);
+  assert.equal(first[0].parsed.fields.revenue[0],1000);
+  assert.equal([...db.rows.values()].filter(r=>r.status==='parsed').length,2);
+  const afterFirst=fetches;
+  _resetAnnualReportMemoryCache(); // force D1 path, not memory
+  globalThis.fetch=async()=>{fetches++;throw new Error('network down');};
+  const second=await indiaAnnualReports('RELIANCE.NS',{},{db,budgetMs:5000});
+  assert.equal(second.length,2,'served from D1 cache');
+  assert.equal(fetches,afterFirst,'no PDF fetch on cached load');
+ }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
+});
+test('slow annual PDF is negative-cached so loads stop waiting on it',async()=>{
+ const realFetch=globalThis.fetch;const db=new MockCacheDB();
+ const fetched=[];
+ globalThis.fetch=(url,opts)=>{fetched.push(String(url));
+  return new Promise((_,rej)=>{opts?.signal?.addEventListener('abort',
+   ()=>rej(new Error('aborted')));});};
+ try{
+  _resetAnnualReportMemoryCache();
+  const started=Date.now();
+  const out=await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600});
+  assert.deepEqual(out,[]);
+  assert.ok(Date.now()-started<2500,'bounded by work budget');
+  assert.ok([...db.rows.values()].some(r=>r.status==='failed'&&r.retry_after>Date.now()));
+  const firstFile=fetched[0];
+  _resetAnnualReportMemoryCache();
+  await indiaAnnualReports('TCS.NS',{},{db,budgetMs:600});
+  assert.ok(!fetched.slice(1).includes(firstFile),
+   'negative-cached file is not refetched');
+ }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
+});
+test('RELIANCE load returns vendor summary when annual PDF hangs',async()=>{
+ const realFetch=globalThis.fetch;
+ const qs={quoteSummary:{result:[{
+  assetProfile:{sector:'Energy',industry:'Oil and Gas'},
+  financialData:{operatingMargins:0.11,ebitda:{raw:1.8e12},operatingCashflow:{raw:1.8e12},
+   freeCashflow:{raw:1.1e11},totalDebt:{raw:5e12},totalCash:{raw:2.6e12}},
+  defaultKeyStatistics:{sharesOutstanding:13532538722,bookValue:{raw:697.9},beta:{raw:0.15}},
+  incomeStatementHistory:{incomeStatementHistory:[
+   {endDate:{fmt:'2026-03-31'},totalRevenue:{raw:10572190000000},netIncome:{raw:438510000000}},
+   {endDate:{fmt:'2025-03-31'},totalRevenue:{raw:5173490000000},netIncome:{raw:352620000000}}]}}]}};
+ globalThis.fetch=(url,opts)=>{
+  const u=String(url);
+  if(u.includes('bseindia.com')) // annual PDF hangs until aborted
+   return new Promise((_,rej)=>{opts?.signal?.addEventListener('abort',
+    ()=>rej(new Error('aborted')));});
+  if(u.includes('/chart/'))return Promise.resolve(Response.json({chart:{result:[{meta:
+   {longName:'Reliance Industries Limited',regularMarketPrice:1236,fullExchangeName:'NSE'}}]}}));
+  if(u.includes('fc.yahoo.com'))return Promise.resolve(new Response('',{headers:{'set-cookie':'a=b; Path=/'}}));
+  if(u.includes('getcrumb'))return Promise.resolve(new Response('crumb'));
+  if(u.includes('quoteSummary'))return Promise.resolve(Response.json(qs));
+  return Promise.reject(new Error('unexpected '+u));
+ };
+ let background=null;
+ const ctx={waitUntil:p=>{background=p;}};
+ try{
+  _resetAnnualReportMemoryCache();
+  const started=Date.now();
+  const company=await indiaCompany('RELIANCE.NS',{},ctx,
+   {responseBudgetMs:300,workBudgetMs:700});
+  const elapsed=Date.now()-started;
+  assert.ok(elapsed<2500,'returned in '+elapsed+'ms, never hung');
+  assert.equal(company.ticker,'RELIANCE.NS');
+  assert.ok(company.revenue.at(-1)>1000000,'vendor figures present');
+  assert.equal(company.annualReportPending,true);
+  assert.match(company.dataQuality.note,/vendor summary is shown/);
+  assert.ok(background,'background parse handed to waitUntil');
+  await background; // bounded work budget, then it settles
+ }finally{globalThis.fetch=realFetch;_resetAnnualReportMemoryCache();}
+});
