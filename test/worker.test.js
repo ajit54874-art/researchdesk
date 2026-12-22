@@ -788,3 +788,162 @@ test('derivation engine: exact identities then labelled ratio estimates, never N
   netIncome:[100],shares:10,derived:{},sources:{},dataQuality:{derived:[],missing:[]}});
  assert.equal(none.da[0],null);assert.ok(none.dataQuality.missing.includes('da'));
 });
+
+import {expectedIndiaReportYear,assessFreshness,latestAnnualFiling,
+ extendFinancialYears,indiaStaticStale,scheduledRefresh} from '../src/worker.js';
+
+test('freshness: due year, stale static and newer US filing are detected',()=>{
+ assert.equal(expectedIndiaReportYear(Date.parse('2026-12-22T00:00:00Z')),2026);
+ assert.equal(expectedIndiaReportYear(Date.parse('2027-04-15T00:00:00Z')),2026);
+ assert.equal(expectedIndiaReportYear(Date.parse('2027-10-01T00:00:00Z')),2027);
+ const fin={years:['2025','2026'],periodEnds:['2025-03-31','2026-03-31']};
+ const due=assessFreshness(fin,{now:Date.parse('2027-10-15T00:00:00Z'),market:'IN'});
+ assert.equal(due.status,'update-due');
+ assert.equal(due.latestYear,2026);
+ assert.equal(due.expectedYear,2027);
+ assert.match(due.note,/background refresh/);
+ const current=assessFreshness(fin,{now:Date.parse('2026-12-22T00:00:00Z'),market:'IN'});
+ assert.equal(current.status,'current');
+ assert.equal(indiaStaticStale(INDIA_STATIC.RELIANCE,Date.parse('2026-12-22T00:00:00Z')),false);
+ assert.equal(indiaStaticStale(INDIA_STATIC.RELIANCE,Date.parse('2027-10-15T00:00:00Z')),true);
+ const sub={filings:{recent:{
+  form:['10-Q','10-K','10-K/A','8-K'],
+  filingDate:['2027-05-01','2027-02-01','2027-03-01','2027-06-01'],
+  reportDate:['2027-03-31','2026-12-31','2026-12-31','2027-06-01'],
+  accessionNumber:['a','b','c','d'],primaryDocument:['a.htm','b.htm','c.htm','d.htm']}}};
+ const latest=latestAnnualFiling(sub);
+ assert.equal(latest.form,'10-K/A','amended annual filing wins for its period');
+ const lag=assessFreshness({years:['2025'],periodEnds:['2025-12-31']},
+  {now:Date.parse('2027-03-15T00:00:00Z'),latestFiling:latest});
+ assert.equal(lag.status,'newer-filing-available');
+ assert.match(lag.note,/newer annual filing/);
+});
+
+test('simulated new US year rolls into EDGAR history automatically',()=>{
+ const row=(end,val)=>({start:(+end.slice(0,4)-1)+'-04-01',end,val,form:'10-K',
+  filed:end.slice(0,4)+'-06-01',accn:'0001-'+end.slice(0,4)});
+ const facts={facts:{'us-gaap':{
+  Revenues:{units:{USD:[row('2026-03-31',1000e6),row('2027-03-31',1200e6)]}},
+  NetIncomeLoss:{units:{USD:[row('2026-03-31',100e6),row('2027-03-31',130e6)]}},
+  OperatingIncomeLoss:{units:{USD:[row('2026-03-31',200e6),row('2027-03-31',260e6)]}},
+ }}};
+ const fin=buildFinancials(facts,123);
+ assert.deepEqual(fin.years,['2026','2027'],'new filing year appears, not hardcoded');
+ assert.equal(fin.revenue.at(-1),1200);
+ assert.equal(fin.dataQuality.latestYear,2027);
+ assert.equal(fin.dataQuality.freshness.latestPeriodEnd,'2027-03-31');
+});
+
+test('annual report merge extends the year axis for a new report year',()=>{
+ const fin={years:['2025','2026'],periodEnds:['2025-03-31','2026-03-31'],
+  revenue:[900,1000],netIncome:[140,170],ebit:[null,null],da:[null,null],
+  capex:[null,null],cfo:[null,null],eps:[null,null],interest:[null,null],
+  taxExpense:[null,null],pretaxIncome:[null,null],dividends:[null,null],
+  assets:[null,null],currentAssets:[null,null],currentLiabilities:[null,null],
+  cashHistory:[null,null],debtHistory:[null,null],equityHistory:[null,null],
+  cash:10,debt:20,equity:30,minorities:0,shares:10,netDebt:10,roe:null,
+  derived:{ebit:[false,false],da:[false,false],capex:[false,false]},
+  sources:{revenue:[null,null],ebit:[null,null],cash:[null],debt:[null],
+   equity:[null],minorities:[null]},
+  dataQuality:{missing:[],note:''}};
+ // Vendor has not rolled forward; the FY2027 report must still add 2027.
+ mergeAnnualReports(fin,[{year:2027,url:'https://example.com/ar2027.pdf',
+  filed:'2027-08-01',scrip:'500000',parsed:{basis:'consolidated',
+   years:[2027,2026],fields:{revenue:[1200,1010],ownersProfit:[210,175],
+    ebit:[280,230],da:[90,80],capex:[140,120],cfo:[300,260],
+    eps:[21,17.5],cash:[350,300],debt:[430,420],equity:[1100,900],
+    minorities:[70,60],weightedShares:[10,10]}}}]);
+ assert.deepEqual(fin.years,['2025','2026','2027']);
+ assert.deepEqual(fin.periodEnds.at(-1),'2027-03-31');
+ assert.equal(fin.revenue.at(-1),1200);
+ assert.equal(fin.netIncome.at(-1),210);
+ assert.equal(fin.annualReport.year,2027);
+ assert.equal(fin.dataQuality.latestYear,2027);
+ assert.equal(fin.revenue.length,fin.years.length,'arrays stay aligned');
+ assert.equal(fin.sources.revenue.length,fin.years.length);
+ // extendFinancialYears trims to the latest five years.
+ const many={years:['2021','2022','2023','2024','2025','2026'],
+  periodEnds:['2021-03-31','2022-03-31','2023-03-31','2024-03-31','2025-03-31','2026-03-31'],
+  revenue:[1,2,3,4,5,6],sources:{revenue:[1,2,3,4,5,6]}};
+ extendFinancialYears(many,[2027]);
+ assert.deepEqual(many.years,['2023','2024','2025','2026','2027']);
+ assert.deepEqual(many.revenue,[3,4,5,6,null]);
+});
+
+test('simulated new India year: stale static major auto-refreshes into D1',async()=>{
+ const realFetch=globalThis.fetch;
+ const db=new MockCacheDB();
+ const now=Date.parse('2027-10-15T00:00:00Z');
+ // FY2027 statement pages at Reliance scale so the cross-check passes.
+ const bigPages=[
+  [[50,700,'Consolidated Statement of Profit and Loss'],[50,690,'(Rs in crore)'],
+   [50,660,'Revenue from operations'],[450,660,'1,200,000 1,075,675'],
+   [50,650,'Other income'],[450,650,'40,000 35,000'],
+   [50,640,'Finance costs'],[450,640,'25,000 22,000'],
+   [50,630,'Depreciation and amortisation expense'],[450,630,'62,000 57,688'],
+   [50,620,'Profit before tax'],[450,620,'125,000 105,000'],
+   [50,610,'Tax expense'],[450,610,'30,000 24,225'],
+   [50,600,'Profit for the year'],[450,600,'95,000 80,775'],
+   [50,590,'Owners of the parent'],[450,590,'95,000 80,775']],
+  [[50,700,'Consolidated Balance Sheet'],
+   [50,660,'Cash and cash equivalents'],[450,660,'280,000 260,000'],
+   [50,650,'Borrowings'],[450,650,'480,000 502,049'],
+   [50,640,'Total equity'],[450,640,'1,050,000 944,458'],
+   [50,630,'Total assets'],[450,630,'2,400,000 2,200,000']],
+  [[50,700,'Consolidated Statement of Cash Flows'],
+   [50,660,'Net cash generated from operating activities'],[450,660,'200,000 186,058'],
+   [50,650,'Purchase of property, plant and equipment'],[450,650,'(130,000) (122,916)']]];
+ const pdf=makePdf(bigPages);
+ const qs={quoteSummary:{result:[{
+  price:{longName:'Reliance Industries Limited',regularMarketPrice:{raw:1400}},
+  assetProfile:{sector:'Energy',industry:'Oil and Gas'},
+  financialData:{operatingMargins:0.11,ebitda:{raw:1.9e12},
+   operatingCashflow:{raw:2e12},freeCashflow:{raw:7e11},
+   totalDebt:{raw:4.8e12},totalCash:{raw:2.8e12}},
+  defaultKeyStatistics:{sharesOutstanding:13532538722,bookValue:{raw:776},beta:{raw:0.15}},
+  incomeStatementHistory:{incomeStatementHistory:[
+   {endDate:{fmt:'2027-03-31'},totalRevenue:{raw:12000000000000},netIncome:{raw:950000000000}},
+   {endDate:{fmt:'2026-03-31'},totalRevenue:{raw:10756750000000},netIncome:{raw:807750000000}}]}}]}};
+ globalThis.fetch=(url,opts)=>{
+  const u=String(url);
+  if(u.includes('PeerSmartSearch'))
+   return Promise.resolve(new Response(
+    "<li onclick=\"liclick('500325')\"><span><strong>RELIANCE</strong></span></li>"));
+  if(u.includes('AnnualReport/w'))
+   return Promise.resolve(Response.json({Table:[
+    {year:2027,file_name:'new2027.pdf',dt_tm:'2027-08-01'},
+    {year:2025,file_name:'old2025.pdf',dt_tm:'2025-08-01'}]}));
+  if(u.includes('AttachHis'))return Promise.resolve(new Response(pdf.slice()));
+  if(u.includes('/chart/'))return Promise.resolve(Response.json({chart:{result:[{meta:
+   {longName:'Reliance Industries Limited',regularMarketPrice:1400,fullExchangeName:'NSE'}}]}}));
+  if(u.includes('fc.yahoo.com'))return Promise.resolve(new Response('',
+   {headers:{'set-cookie':'A3=abc; Path=/; Secure'}}));
+  if(u.includes('getcrumb'))return Promise.resolve(new Response('crumb123'));
+  if(u.includes('quoteSummary'))return Promise.resolve(Response.json(qs));
+  return Promise.reject(new Error('unexpected '+u));
+ };
+ const bg=[];
+ const ctx={waitUntil:p=>bg.push(p)};
+ try{
+  _resetIndiaCaches();
+  const first=await indiaCompany('RELIANCE.NS',{DB:db},ctx,{now});
+  assert.equal(first.years.at(-1),'2026','static snapshot served first, fast');
+  assert.equal(first.annualRefreshPending,true,'refresh queued in background');
+  assert.equal(first.dataQuality.freshness.status,'update-due');
+  assert.ok(bg.length,'background refresh handed to waitUntil');
+  await Promise.all(bg);
+  const second=await indiaCompany('RELIANCE.NS',{DB:db},ctx,{now:now+3600e3});
+  assert.equal(second.years.at(-1),'2027','new year merged automatically');
+  assert.equal(second.revenue.at(-1),1200000);
+  assert.equal(second.annualReport.year,2027);
+  assert.equal(second.dataQuality.latestYear,2027);
+  assert.equal(second.dataQuality.freshness.status,'current');
+  assert.equal(second.refreshedData,true);
+  // Cron entry refreshes stale majors without any user load.
+  _resetIndiaCaches();
+  const cronDb=new MockCacheDB();
+  const out=await scheduledRefresh({DB:cronDb},null,{now,maxCompanies:2});
+  assert.ok(out.staleMajors>=40,'all majors stale in simulated 2027');
+  assert.equal(out.refreshed.length,2,'bounded rotating slice');
+ }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
+});
