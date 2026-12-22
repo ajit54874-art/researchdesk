@@ -34,6 +34,79 @@ async function fetchJsonWithTimeout(url,opts={},ms=5000){
  if(out===TIMEOUT){try{ctl.abort();}catch(e){}return null;}
  return out;
 }
+
+// ---- Financial freshness: years roll forward automatically ----
+// US financials are fetched live from EDGAR on every load, so a new
+// 10-K/20-F/40-F enters the history the moment its XBRL facts publish;
+// the check below proves that by comparing the latest annual filing in
+// submissions against the latest period actually in the financials, and
+// flags visibly if a newer filing exists that the facts do not yet show.
+// India annual reports for the fiscal year ending 31 March are filed
+// roughly May to September; by 1 October the new report year is due.
+// Static majors and cached companies are re-checked in the background
+// (and by the weekly cron Worker) once a newer year is due, throttled
+// to one discovery attempt a day per company, and the parsed new year
+// is cached in D1 and merged on the next load, extending the year axis.
+export const INDIA_ANNUAL_RECHECK_MS=24*3600e3;
+export function expectedIndiaReportYear(now=Date.now()){
+ const d=new Date(now);
+ // Oct-Dec: this calendar year's FY report (year ending 31 Mar) is due.
+ // Jan-Sep: last year's is the latest due; the new one is in the
+ // May-Sep filing window and discovery runs anyway when data is older.
+ return d.getUTCMonth()>=9?d.getUTCFullYear():d.getUTCFullYear()-1;
+}
+export function latestAnnualFiling(sub){
+ const r=sub?.filings?.recent;if(!r?.form?.length)return null;
+ let best=null;
+ for(let i=0;i<r.form.length;i++){
+  if(!ANNUAL_FORMS.test(r.form[i]||''))continue;
+  const row={form:r.form[i],filed:r.filingDate?.[i]||'',reportDate:r.reportDate?.[i]||'',
+   accession:r.accessionNumber?.[i]||'',primaryDocument:r.primaryDocument?.[i]||''};
+  if(!best||row.reportDate>best.reportDate||
+     (row.reportDate===best.reportDate&&row.filed>best.filed))best=row;
+ }
+ return best;
+}
+export function assessFreshness(fin,{now=Date.now(),market=null,latestFiling=null,
+ expectedYear=null,sourceCheckedAt=null}={}){
+ const years=(fin?.years||[]).map(Number).filter(isFinite);
+ const latestYear=years.length?Math.max(...years):null;
+ const latestPeriodEnd=fin?.periodEnds?.[fin.years?.indexOf(String(latestYear))]||
+  fin?.dataQuality?.latestPeriodEnd||null;
+ const ageDays=latestPeriodEnd?Math.floor((now-Date.parse(latestPeriodEnd))/864e5):null;
+ const filingPeriod=latestFiling?.reportDate||null;
+ const newerFiling=!!(filingPeriod&&latestPeriodEnd&&
+  (Date.parse(filingPeriod)-Date.parse(latestPeriodEnd))/864e5>45);
+ const dueYear=expectedYear??(market==='IN'?expectedIndiaReportYear(now):null);
+ let status='current';
+ if(latestYear==null)status='missing';
+ else if(newerFiling)status='newer-filing-available';
+ else if(dueYear!=null&&latestYear<dueYear)status='update-due';
+ else if(ageDays!=null&&ageDays>550)status='stale';
+ const note=status==='newer-filing-available'
+  ?`A newer annual filing (${latestFiling.form} for the period ended ${filingPeriod}, filed ${latestFiling.filed}) exists, but the financial history still ends ${latestPeriodEnd}. Treat the latest actual year as ${latestYear} until the new filing figures load.`
+  :status==='update-due'
+  ?`Latest actual year is ${latestYear}; the FY${dueYear} annual report is due and a background refresh has been queued. Figures update automatically once the new report is parsed and cached.`
+  :status==='stale'
+  ?`Latest actual year is ${latestYear} (period ended ${latestPeriodEnd}), over 18 months old. Check for a newer annual filing before sign-off.`
+  :latestYear!=null?`Latest actual year is ${latestYear}${latestPeriodEnd?' (period ended '+latestPeriodEnd+')':''}, checked ${new Date(now).toISOString().slice(0,10)}.`:'';
+ return{latestYear,latestPeriodEnd,ageDays,status,expectedYear:dueYear,
+  latestAnnualFiling:latestFiling||null,checkedAt:new Date(now).toISOString(),
+  ...(sourceCheckedAt?{sourceCheckedAt}:{}),note};
+}
+export function attachFreshness(fin,opts={}){
+ if(!fin)return fin;
+ fin.dataQuality=fin.dataQuality||{derived:[],missing:[]};
+ const fresh=assessFreshness(fin,{market:fin.market,...opts});
+ fin.dataQuality.freshness=fresh;
+ fin.dataQuality.latestYear=fresh.latestYear;
+ fin.dataQuality.latestPeriodEnd=fresh.latestPeriodEnd||fin.dataQuality.latestPeriodEnd||null;
+ if(fresh.status!=='current'&&fresh.note&&
+    !(fin.dataQuality.note||'').includes(fresh.note))
+  fin.dataQuality.note=((fin.dataQuality.note||'')+' '+fresh.note).trim();
+ return fresh;
+}
+
 const enc=new TextEncoder();
 async function hashPw(pw,salt){
  const key=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
@@ -111,8 +184,20 @@ async function edgar(url){
  }
  throw lastErr||new Error('EDGAR request failed');
 }
-let tickersCache=null;
-async function tickers(){if(tickersCache)return tickersCache;const r=await edgar('https://www.sec.gov/files/company_tickers.json');const d=await withDeadline(r.json(),8000);if(d===TIMEOUT)throw new Error('EDGAR timeout');tickersCache=Object.values(d);return tickersCache;}
+let tickersCache=null,tickersCacheAt=0;
+export const TICKERS_CACHE_TTL_MS=24*3600e3;
+async function tickers(){
+ // Refresh daily so new listings and ticker changes appear without a
+ // redeploy; a failed refresh keeps serving the stale list.
+ if(tickersCache&&Date.now()-tickersCacheAt<TICKERS_CACHE_TTL_MS)return tickersCache;
+ try{
+  const r=await edgar('https://www.sec.gov/files/company_tickers.json');
+  const d=await withDeadline(r.json(),8000);
+  if(d===TIMEOUT)throw new Error('EDGAR timeout');
+  tickersCache=Object.values(d);tickersCacheAt=Date.now();
+ }catch(e){if(!tickersCache)throw e;}
+ return tickersCache;
+}
 
 // ---- EDGAR XBRL extraction ----
 // Companies switch XBRL tags over time (NVDA: RevenueFromContract... stops
@@ -397,6 +482,9 @@ export function deriveFinancials(fin){
   .filter(k=>fin[k][last]==null);
  fin.dataQuality.latestPeriodEnd=fin.periodEnds?.[last]||fin.dataQuality.latestPeriodEnd||null;
  if(fin.equity&&fin.netIncome[last]!=null)fin.roe=fin.netIncome[last]/fin.equity;
+ // Latest actual year is always derived from the loaded history, never
+ // hardcoded; freshness status travels with the data into the report.
+ attachFreshness(fin,{market:fin.market});
  return fin;
 }
 
@@ -559,7 +647,7 @@ export function buildFinancials(facts,cik){
  for(const key of ['revenue','ebit','netIncome','da','capex'])
   if(!V[key]?.length||V[key].at(-1)==null)missing.push(key);
  return deriveFinancials({
-  currency,
+  currency,market:'US',
   years:periods.map(p=>p.end.slice(0,4)),
   periodEnds:periods.map(p=>p.end),
   revenue:V.revenue,ebit:V.ebit,netIncome:V.netIncome,da:V.da,capex:V.capex,
@@ -620,8 +708,13 @@ async function company(cik,ticker){
  if(!price){try{const r=await fetchWithTimeout(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`,{},4000);
   const txt=await withDeadline(r.text(),3000,'');const line=txt.trim().split('\n')[1];if(line){const v=parseFloat(line.split(',')[6]);if(v>0){price=v;priceSource='Stooq delayed quote';}}}catch(e){}}
  const recent=sub.filings?.recent;const filings=[];
- if(recent)for(let i=0;i<Math.min(8,recent.form.length);i++)filings.push({form:recent.form[i],filed:recent.filingDate[i],accession:recent.accessionNumber[i],
+ if(recent)for(let i=0;i<Math.min(8,recent.form.length);i++)filings.push({form:recent.form[i],filed:recent.filingDate[i],reportDate:recent.reportDate?.[i]||null,accession:recent.accessionNumber[i],
   url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${recent.accessionNumber[i].replaceAll('-','')}/${recent.primaryDocument[i]}`});
+ // Live EDGAR fetch means a new annual filing rolls into the history
+ // automatically; this check proves the loaded years match the latest
+ // annual filing and flags any XBRL lag instead of showing old years
+ // silently.
+ attachFreshness(fin,{latestFiling:latestAnnualFiling(sub)});
  return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',
   ...fin,price,priceSource,filings};
 }
@@ -1261,13 +1354,50 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
   sga:histSga,otherIncome:histOther,minorityIncome:histMinority,ppeHistory:histPpe,
   roe:raw(fin.returnOnEquity)});
 }
+
+// Extend the year axis when a newly filed annual report carries a year
+// the vendor summary does not have yet. Without this the new year was
+// silently dropped by the merge (setArr only wrote existing years), so
+// the history never rolled forward until the vendor caught up. Every
+// per-year array (values, sources, derived/estimated flags) is padded
+// and re-sorted; the oldest years beyond five are trimmed.
+export function extendFinancialYears(fin,newYears){
+ if(!fin||!Array.isArray(fin.years))return fin;
+ const wanted=[...new Set([...fin.years.map(String),
+  ...newYears.map(y=>String(y))])].sort();
+ const keep=wanted.slice(-5);
+ if(keep.join()===fin.years.join())return fin;
+ const oldIndex=new Map(fin.years.map((y,i)=>[String(y),i]));
+ const remap=arr=>keep.map(y=>{
+  const i=oldIndex.get(y);return i==null?null:(arr[i]??null);});
+ const n=fin.years.length;
+ for(const[k,v]of Object.entries(fin)){
+  if(k==='years'||k==='periodEnds')continue;
+  if(Array.isArray(v)&&v.length===n)fin[k]=remap(v);
+ }
+ for(const group of['sources','derived','estimated']){
+  if(!fin[group]||typeof fin[group]!=='object')continue;
+  for(const[k,v]of Object.entries(fin[group]))
+   if(Array.isArray(v)&&v.length===n)fin[group][k]=remap(v);
+ }
+ const oldEnds=fin.periodEnds||[];
+ fin.periodEnds=keep.map(y=>{
+  const i=oldIndex.get(y);
+  return i!=null?(oldEnds[i]||`${y}-03-31`):`${y}-03-31`;});
+ fin.years=keep;
+ return fin;
+}
 // Merge parsed annual-report statements into vendor financials. Annual
 // report wins where it parses and cross-checks against the vendor order
 // of magnitude; vendor remains the labelled fallback elsewhere.
 export function mergeAnnualReports(fin,reports){
  // reports: [{year,url,filed,parsed}]
  const applied=[];
- for(const rep of reports){
+ // A new annual report year extends the history even when the vendor
+ // summary has not rolled forward yet.
+ extendFinancialYears(fin,(reports||[]).flatMap(r=>r.parsed?.years||[]));
+ const ordered=[...(reports||[])].sort((a,b)=>(b.year||0)-(a.year||0));
+ for(const rep of ordered){
   const ar=rep.parsed;if(!ar)continue;
   const F=ar.fields;
   // Cross-check: parsed revenue or owners profit must be same order of
@@ -1345,6 +1475,7 @@ export function mergeAnnualReports(fin,reports){
    fin.netDebt=(fin.debt||0)-(fin.cash||0);
    if(fin.equity&&fin.netIncome.at(-1)!=null)fin.roe=fin.netIncome.at(-1)/fin.equity;
   }
+  if(!fin.annualReport||rep.year>=fin.annualReport.year)
   fin.annualReport={basis:ar.basis,year:rep.year,url:rep.url,fields:applied.slice(),
    note:`Key figures are taken from the company published annual report filed on BSE (${ar.basis} statements, INR crore), latest report plus the report from two years earlier for history. EBIT is derived from reported components, formula in source popup. Vendor summary is only the fallback for fields the annual report parse could not read.`};
  }
@@ -1359,7 +1490,9 @@ export function mergeAnnualReports(fin,reports){
   fin.dataQuality.note=fin.annualReport.note+
    (fin.dataQuality.missing.length?` Still not reported or calculable: ${fin.dataQuality.missing.join(', ')}.`:'');
  }
- return deriveFinancials(fin);
+ deriveFinancials(fin);
+ attachFreshness(fin,{market:'IN'});
+ return fin;
 }
 // Embedded BSE annual-report index for major listings, harvested
 // 2026-12-22. api.bseindia.com discovery is Akamai-blocked from
@@ -1531,13 +1664,14 @@ export async function indiaAnnualReports(symbol,fin={},opts={}){
  // Pre-parsed static data for the embedded majors: instant, no PDF
  // download or parse at request time. bypassStatic is only for the
  // offline generator and PDF-machinery tests.
- if(!opts.bypassStatic){
+ if(!opts.bypassStatic&&!opts.forceDiscovery){
   const entry=INDIA_STATIC[base]||
    Object.values(INDIA_STATIC).find(v=>v.scrip===base); // BSE-only numeric
   if(entry?.reports?.length){fin.bseCode=entry.scrip;
    return structuredClone(entry.reports);}
  }
- if(annualReportCache.has(base))return annualReportCache.get(base);
+ if(!opts.forceDiscovery&&annualReportCache.has(base))
+  return annualReportCache.get(base);
  const db=opts.db||null;
  const deadline=Date.now()+(opts.budgetMs||ANNUAL_REPORT_WORK_BUDGET_MS);
  const remaining=()=>deadline-Date.now();
@@ -1567,8 +1701,8 @@ export async function indiaAnnualReports(symbol,fin={},opts={}){
  };
  // 1) Embedded index: direct AttachHis PDF fetch, no BSE API call, so
  //    Cloudflare egress blocking api.bseindia.com cannot break majors.
- const embedded=INDIA_ANNUAL_REPORTS[base]||
-  Object.values(INDIA_ANNUAL_REPORTS).find(v=>v[0]===base); // BSE-only numeric ticker
+ const embedded=opts.forceDiscovery?null:(INDIA_ANNUAL_REPORTS[base]||
+  Object.values(INDIA_ANNUAL_REPORTS).find(v=>v[0]===base)); // BSE-only numeric ticker
  if(embedded){
   fin.bseCode=embedded[0];
   const rows=embedded[1].map(([year,file,filed])=>({year,file,filed}))
@@ -1582,7 +1716,8 @@ export async function indiaAnnualReports(symbol,fin={},opts={}){
   try{
    const html=await withDeadline(fetchWithTimeout('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
     {headers:BSE_HEADERS},Math.min(4000,remaining()-2000)).then(r=>r.ok?r.text():'').catch(()=>''),Math.min(4500,remaining()-1500),'');
-   let scrip=/^\d{5,6}$/.test(base)?base:null;
+   let scrip=/^\d{5,6}$/.test(base)?base:
+    (INDIA_ANNUAL_REPORTS[base]?.[0]||INDIA_STATIC[base]?.scrip||opts.scrip||null);
    for(const e of html.split('<li')){
     const c=e.match(/liclick\('(\d+)'/),sym=e.match(/<span><strong>([^<]+)<\/strong>/);
     if(c&&sym&&sym[1].trim().toUpperCase()===base){scrip=c[1];break;}
@@ -1620,7 +1755,8 @@ let yahooCrumbCache=null;
 export function _resetIndiaCaches(){yahooCrumbCache=null;indiaVendorCache.clear();
  annualReportCache.clear();indiaAnnualInFlight.clear();
  indiaCacheTableReady=false;indiaCacheTablePromise=null;
- annualCacheTableReady=false;annualCacheTablePromise=null;}
+ annualCacheTableReady=false;annualCacheTablePromise=null;
+ indiaRefreshCheckedAt.clear();}
 async function yahooCrumb(force=false,deadline=Date.now()+1500){
  if(!force&&yahooCrumbCache&&yahooCrumbCache.expires>Date.now())return yahooCrumbCache;
  const left=()=>deadline-Date.now();
@@ -1718,6 +1854,134 @@ async function writeIndiaCache(db,sym,payload){
  }catch(e){/* cache is best effort */}
 }
 const indiaAnnualInFlight=new Map();
+const indiaRefreshCheckedAt=new Map();
+const maxYearOf=fin=>Math.max(0,...(fin?.years||[]).map(Number).filter(isFinite));
+const maxReportYear=reports=>Math.max(0,...(reports||[]).map(r=>r.year||0));
+// Static majors are instant but must not freeze in time: once a newer
+// fiscal year is due (or the snapshot is over six months old) the entry
+// is stale and a background refresh re-discovers the annual report.
+export function indiaStaticStale(entry,now=Date.now()){
+ if(!entry?.fin?.revenue?.length)return true;
+ const latest=Math.max(maxYearOf(entry.fin),maxReportYear(entry.reports));
+ if(latest<expectedIndiaReportYear(now))return true;
+ return now-Date.parse(INDIA_STATIC_GENERATED_AT)>180*864e5;
+}
+// One refresh pass for an Indian company: BSE annual-report discovery
+// (forceDiscovery, so a newly filed report is found even for embedded
+// majors) plus a vendor summary refresh, cached in D1. The next load
+// merges the new year instantly, extending the year axis. Never throws.
+export async function refreshIndiaCompany(symbol,env={},opts={}){
+ const sym=symbol.toUpperCase();
+ const now=opts.now||Date.now();
+ const base=sym.replace(/\.(NS|BO)$/i,'');
+ const entry=INDIA_STATIC[base]||Object.values(INDIA_STATIC).find(v=>v.scrip===base);
+ const cached=opts.basePayload||await readIndiaCache(env?.DB||null,sym).catch(()=>null);
+ const holder={};
+ const reports=await indiaAnnualReports(sym,holder,
+  {db:env?.DB||null,budgetMs:opts.workBudgetMs||ANNUAL_REPORT_WORK_BUDGET_MS,
+   forceDiscovery:true,scrip:entry?.scrip||cached?.scrip||opts.scrip}).catch(()=>[]);
+ let vendorFin=null,vendorName=null,vendorPrice=null;
+ // Skip the vendor refetch when the cached summary is still fresh;
+ // the annual-report discovery is the point of this pass.
+ const vendorFresh=cached?.fin?.revenue?.length&&
+  now-(cached.vendorAt||0)<INDIA_CACHE_FRESH_MS;
+ try{
+  if(vendorFresh)throw new Error('vendor cache fresh');
+  const qs=await fetchIndiaQuoteSummary(sym,Date.now()+(opts.vendorBudgetMs||6000));
+  let fx=1;
+  const fc=qs?.quoteSummary?.result?.[0]?.financialData?.financialCurrency;
+  if(fc&&fc!=='INR'){
+   const fxChart=await fetchJsonWithTimeout(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
+    {headers:{'user-agent':YAHOO_UA}},600).catch(()=>null);
+   fx=fxChart?.chart?.result?.[0]?.meta?.regularMarketPrice||1;
+  }
+  const built=qs?buildIndiaFinancials(qs,sym,fx):null;
+  if(built?.revenue?.length){vendorFin=built;
+   const q=qs.quoteSummary.result[0];
+   vendorName=q.price?.longName||q.price?.shortName||null;
+   vendorPrice=q.price?.regularMarketPrice?.raw||null;}
+ }catch(e){/* vendor refresh is best effort */}
+ const prevReports=cached?.annualReports?.length?cached.annualReports:(entry?.reports||[]);
+ const mergedReports=reports.length?reports:prevReports;
+ const payload={
+  name:vendorName||cached?.name||entry?.name||sym,
+  exchange:cached?.exchange||entry?.exchange||(sym.endsWith('.BO')?'BSE':'NSE'),
+  scrip:holder.bseCode||entry?.scrip||cached?.scrip||null,
+  priceSnapshot:vendorPrice??cached?.priceSnapshot??entry?.priceSnapshot??null,
+  fin:vendorFin||cached?.fin||entry?.fin||null,
+  annualReports:mergedReports,
+  vendorAt:vendorFin?now:(cached?.vendorAt||0),
+  annualCheckedAt:now,
+  annualLatestYear:maxReportYear(mergedReports)||null,
+ };
+ if(payload.fin)await writeIndiaCache(env?.DB||null,sym,payload);
+ indiaRefreshCheckedAt.set(sym,now);
+ const latestYear=Math.max(maxYearOf(payload.fin),maxReportYear(mergedReports));
+ return{symbol:sym,latestYear,reportYears:mergedReports.map(r=>r.year),
+  vendorRefreshed:!!vendorFin,checkedAt:now,
+  updated:latestYear>Math.max(maxYearOf(entry?.fin),maxReportYear(entry?.reports),
+   maxYearOf(cached?.fin),maxReportYear(cached?.annualReports))};
+}
+// Queue a throttled background refresh after the response. Returns the
+// promise, or null when a check already ran inside the recheck window.
+export function scheduleIndiaRefresh(symbol,env={},ctx=null,opts={}){
+ const sym=symbol.toUpperCase();
+ const now=opts.now||Date.now();
+ if(indiaAnnualInFlight.has(sym))return indiaAnnualInFlight.get(sym);
+ const lastChecked=Math.max(indiaRefreshCheckedAt.get(sym)||0,
+  opts.lastCheckedAt||0);
+ if(!opts.force&&now-lastChecked<INDIA_ANNUAL_RECHECK_MS)return null;
+ indiaRefreshCheckedAt.set(sym,now);
+ const promise=(async()=>{
+  await new Promise(r=>setTimeout(r,25)); // let the response flush first
+  return refreshIndiaCompany(sym,env,opts);
+ })().catch(()=>null).finally(()=>indiaAnnualInFlight.delete(sym));
+ indiaAnnualInFlight.set(sym,promise);
+ try{ctx?.waitUntil?.(promise);}catch(e){}
+ return promise;
+}
+// Weekly cron entry (separate Worker, see wrangler.cron.toml): refresh a
+// rotating slice of stale static majors plus cached India companies, so
+// new annual reports are picked up even if nobody loads the company.
+// Bounded per run; rotation covers every major within a few weeks.
+export async function scheduledRefresh(env={},ctx=null,opts={}){
+ const now=opts.now||Date.now();
+ const max=opts.maxCompanies||12;
+ const stale=Object.keys(INDIA_STATIC)
+  .filter(sym=>indiaStaticStale(INDIA_STATIC[sym],now));
+ const week=Math.floor(now/(7*864e5));
+ const offset=stale.length?(week*max)%stale.length:0;
+ const slice=[...stale.slice(offset),...stale.slice(0,offset)].slice(0,max);
+ const results=[];
+ for(const sym of slice){
+  const r=await refreshIndiaCompany(sym+'.NS',env,
+   {now,workBudgetMs:opts.workBudgetMs}).catch(()=>null);
+  if(r)results.push(r);
+ }
+ // Cached non-embedded companies whose latest year is behind due year.
+ if(env?.DB&&results.length<max){
+  try{
+   const rows=await env.DB.prepare(
+    'SELECT symbol,payload_json FROM india_company_cache LIMIT 200').all();
+   for(const row of rows?.results||[]){
+    if(results.length>=max)break;
+    if(slice.some(sym=>row.symbol.startsWith(sym)))continue;
+    let payload=null;try{payload=JSON.parse(row.payload_json);}catch(e){}
+    const latest=Math.max(maxYearOf(payload?.fin),
+     maxReportYear(payload?.annualReports));
+    if(latest>=expectedIndiaReportYear(now))continue;
+    if(now-(payload?.annualCheckedAt||0)<INDIA_ANNUAL_RECHECK_MS)continue;
+    const r=await refreshIndiaCompany(row.symbol,env,
+     {now,workBudgetMs:opts.workBudgetMs,basePayload:payload}).catch(()=>null);
+    if(r)results.push(r);
+   }
+  }catch(e){/* cache table may not exist yet */}
+ }
+ return{checkedAt:new Date(now).toISOString(),staleMajors:stale.length,
+  refreshed:results};
+}
+
 // Hard response deadline for every India load. Sub-budgets leaked
 // (crumb handshake, D1 reads, body reads), so the whole load is raced
 // against the budget: stale memory cache if we have it, else a fast
@@ -1751,26 +2015,54 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
   const entry=INDIA_STATIC[base]||
    Object.values(INDIA_STATIC).find(v=>v.scrip===base);
   if(entry?.fin?.revenue?.length){
+   const now=opts.now||Date.now();
+   const stale=indiaStaticStale(entry,now);
+   // A background/cron refresh may already have cached a newer year in
+   // D1; serve that instead of the frozen static snapshot. The D1 read
+   // only runs when the snapshot is stale (or already in memory), so
+   // the fresh fast path stays a single price fetch.
+   const cached=(stale||indiaVendorCache.has(sym))
+    ?await readIndiaCache(env?.DB||null,sym).catch(()=>null):null;
+   const staticLatest=Math.max(maxYearOf(entry.fin),maxReportYear(entry.reports));
+   const cachedLatest=Math.max(maxYearOf(cached?.fin),
+    maxReportYear(cached?.annualReports));
+   const useCached=!!(cached?.fin?.revenue?.length&&cachedLatest>staticLatest);
    const chart=await fetchJsonWithTimeout(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
     {headers:{'user-agent':YAHOO_UA}},opts.priceTimeoutMs||800).catch(()=>null);
    const meta=chart?.chart?.result?.[0]?.meta||{};
-   const fin=structuredClone(entry.fin);
+   const fin=structuredClone(useCached?cached.fin:entry.fin);
    fin.bseCode=entry.scrip;
-   const reports=structuredClone(entry.reports||[]);
+   const reports=structuredClone(useCached?(cached.annualReports||[])
+    :(cached?.annualReports?.length&&cachedLatest>staticLatest
+      ?cached.annualReports:(entry.reports||[])));
    if(reports.length)mergeAnnualReports(fin,reports);else deriveFinancials(fin);
+   attachFreshness(fin,{now,market:'IN',
+    sourceCheckedAt:cached?.annualCheckedAt
+     ?new Date(cached.annualCheckedAt).toISOString():INDIA_STATIC_GENERATED_AT});
    const filings=reports.map(r=>({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
     filed:r.filed,accession:r.scrip,url:r.url}));
    const livePrice=meta.regularMarketPrice||null;
+   let refreshQueued=false;
+   if(stale&&fin.dataQuality?.freshness?.latestYear<expectedIndiaReportYear(now)){
+    refreshQueued=!!scheduleIndiaRefresh(sym,env,ctx,
+     {now,workBudgetMs:opts.workBudgetMs,
+      lastCheckedAt:cached?.annualCheckedAt||0,
+      basePayload:cached||undefined});
+    if(refreshQueued)fin.annualRefreshPending=true;
+   }
    if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
-    ` Annual-report figures were pre-parsed from the BSE filings on ${INDIA_STATIC_GENERATED_AT.slice(0,10)} and cross-checked against the vendor summary; no PDF is parsed at request time.`+
-    (livePrice?'':' Live price did not return within the response budget, so the snapshot price from that date is shown.');
-   return{name:meta.longName||meta.shortName||entry.name,ticker:sym,cik:null,sic:'',
+    (useCached
+     ?' Figures were refreshed automatically from the latest BSE annual report and cached; the new year is included above.'
+     :` Annual-report figures were pre-parsed from the BSE filings on ${INDIA_STATIC_GENERATED_AT.slice(0,10)} and cross-checked against the vendor summary; no PDF is parsed at request time.`)+
+    (refreshQueued?' A newer annual report is due; discovery is running in the background and the new year will appear on the next load once parsed.':'')+
+    (livePrice?'':' Live price did not return within the response budget, so the snapshot price is shown.');
+   return{name:meta.longName||meta.shortName||cached?.name||entry.name,ticker:sym,cik:null,sic:'',
     exchange:meta.fullExchangeName||entry.exchange||(sym.endsWith('.BO')?'BSE':'NSE'),
-    ...fin,price:livePrice||entry.priceSnapshot||null,
+    ...fin,price:livePrice||cached?.priceSnapshot||entry.priceSnapshot||null,
     priceSource:livePrice?'Yahoo Finance delayed quote'
      :`Snapshot price ${INDIA_STATIC_GENERATED_AT.slice(0,10)} (live quote timed out)`,
-    filings,staticData:true};
+    filings,staticData:!useCached,...(useCached?{refreshedData:true}:{})};
   }
  }
  // Non-embedded India: vendor summary first, inside a hard 1.9s budget.
@@ -1806,7 +2098,8 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
    name=q.price?.longName||q.price?.shortName||sym;
    price=q.price?.regularMarketPrice?.raw||null;
    const payload={name,exchange,priceSnapshot:price,fin:structuredClone(fin),
-    annualReports:cached?.annualReports||[],vendorAt:Date.now()};
+    annualReports:cached?.annualReports||[],vendorAt:Date.now(),
+    annualCheckedAt:cached?.annualCheckedAt||0};
    indiaVendorCache.set(sym,payload);
    try{ctx?.waitUntil?.((async()=>{await new Promise(r=>setTimeout(r,25));
     await writeIndiaCache(env?.DB||null,sym,payload);})());}catch(e){}
@@ -1835,31 +2128,33 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
   for(const r of cachedReports)filings.push({
    form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
    filed:r.filed,accession:r.scrip,url:r.url});
- }else{
-  // Background only: discovery + PDF parse after the vendor response,
-  // bounded work budget, result cached for the next load.
-  if(!indiaAnnualInFlight.has(sym)){
-   const holder={};
-   const annualPromise=(async()=>{
-    await new Promise(r=>setTimeout(r,25)); // let the response flush first
-    const reports=await indiaAnnualReports(sym,holder,
-     {db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic})
-     .catch(()=>[]);
-    if(reports?.length){
-     const basePayload=indiaVendorCache.get(sym)||cached||
-      {name,exchange,priceSnapshot:price,fin:structuredClone(fin),vendorAt:Date.now()};
-     await writeIndiaCache(env?.DB||null,sym,
-      {...basePayload,annualReports:reports});
-    }
-    return reports;
-   })().catch(()=>[]).finally(()=>indiaAnnualInFlight.delete(sym));
-   indiaAnnualInFlight.set(sym,annualPromise);
-   try{ctx?.waitUntil?.(annualPromise);}catch(e){}
-  }
-  fin.annualReportPending=true;
-  if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
-   ' The vendor summary is shown first; the company annual report is loading in the background and will be cached for the next load if parsing succeeds.';
  }
+ // Re-check discovery when no report is cached yet or a newer fiscal
+ // year is due, throttled to one attempt a day. Background only: the
+ // vendor response returns first and the new year merges next load.
+ const now=opts.now||Date.now();
+ const latestLoaded=Math.max(maxYearOf(fin),maxReportYear(cachedReports));
+ const refreshDue=!cachedReports.length||
+  latestLoaded<expectedIndiaReportYear(now);
+ if(refreshDue){
+  const queued=scheduleIndiaRefresh(sym,env,ctx,
+   {now,workBudgetMs:opts.workBudgetMs,
+    lastCheckedAt:cached?.annualCheckedAt||0,
+    basePayload:{name,exchange,priceSnapshot:price,
+     fin:structuredClone(fin),annualReports:cachedReports,
+     vendorAt:cached?.vendorAt||Date.now(),
+     annualCheckedAt:cached?.annualCheckedAt||0}});
+  if(queued||indiaAnnualInFlight.has(sym)){
+   fin.annualReportPending=true;
+   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+    (cachedReports.length
+     ?' A newer annual report is due; discovery is running in the background and the new year will appear on the next load once parsed.'
+     :' The vendor summary is shown first; the company annual report is loading in the background and will be cached for the next load if parsing succeeds.');
+  }
+ }
+ attachFreshness(fin,{now,market:'IN',
+  sourceCheckedAt:cached?.annualCheckedAt
+   ?new Date(cached.annualCheckedAt).toISOString():null});
  deriveFinancials(fin);
  return{name,ticker:sym,cik:null,sic:'',exchange,...fin,price,priceSource,
   filings,...(usedCache?{vendorCached:true}:{})};
@@ -1876,7 +2171,15 @@ async function indiaSearch(q){
  }catch(e){return[];}
 }
 
-export default{async fetch(req,env,ctx=null){
+export default{
+ // Cron Worker entry (wrangler.cron.toml): weekly refresh of stale
+ // India majors and cached companies. Pages ignores this handler.
+ async scheduled(event,env,ctx=null){
+  const run=scheduledRefresh(env,ctx);
+  try{ctx?.waitUntil?.(run);}catch(e){}
+  return run;
+ },
+ async fetch(req,env,ctx=null){
  const url=new URL(req.url);const p=url.pathname;
  try{
   if(p==='/api/search'){
