@@ -202,7 +202,7 @@ const TAGS={
  netIncome:['NetIncomeLoss','NetIncomeLossAvailableToCommonStockholdersBasic','ProfitLoss',
   'ProfitLossAttributableToOwnersOfParent','NetIncomeLossAvailableToCommonStockholdersDiluted'],
  daTotal:['DepreciationDepletionAndAmortization','DepreciationAndAmortization','DepreciationAmortizationAndAccretionNet','DepreciationExpense','DepreciationAndAmortizationExpense'],
- ebitda:['EarningsBeforeInterestTaxesDepreciationAndAmortization'],
+ ebitda:['EarningsBeforeInterestTaxesDepreciationAndAmortization','EarningsBeforeInterestTaxesDepreciationAndAmortizationExcludingOtherIncomeExpense'],
  depreciation:['Depreciation','DepreciationNonproduction','AdjustmentsForDepreciationExpense'],
  amortization:['AmortizationOfIntangibleAssets','FiniteLivedIntangibleAssetsAmortizationExpense','AdjustmentsForAmortisationExpense'],
  capex:['PaymentsToAcquirePropertyPlantAndEquipment','PaymentsToAcquireProductiveAssets',
@@ -210,8 +210,8 @@ const TAGS={
  cfo:['NetCashProvidedByUsedInOperatingActivities','NetCashProvidedByUsedInOperatingActivitiesContinuingOperations',
   'CashFlowsFromUsedInOperatingActivities'],
  grossProfit:['GrossProfit'],
- costOfRevenue:['CostOfRevenue','CostOfGoodsAndServicesSold','CostOfGoodsSold'],
- operatingExpenses:['OperatingExpenses'],
+ costOfRevenue:['CostOfRevenue','CostOfGoodsAndServicesSold','CostOfGoodsSold','CostOfServices','CostOfGoodsSoldExcludingDepreciationDepletionAndAmortization'],
+ operatingExpenses:['OperatingExpenses','OperatingCostsAndExpenses'],
  sga:['SellingGeneralAndAdministrativeExpense'],
  rd:['ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost','ResearchAndDevelopmentExpense'],
  costsAndExpenses:['CostsAndExpenses'],
@@ -239,6 +239,166 @@ const sourceOf=(cik,row)=>row?{tag:row.tag,namespace:row.namespace||'us-gaap',fo
  ...(row.formula?{formula:row.formula}:{}),
  ...(row.components?{components:row.components.map(c=>sourceOf(cik,c))}:{}),
  url:`https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${(row.accn||'').replaceAll('-','')}/${row.accn}-index.html`}:null;
+
+
+// ---- Derivation engine: never NA if calculable ----
+// Analyst arithmetic in two tiers, both labelled derived with the formula
+// in the source popup and appendix:
+//  1. Exact identities from reported components in the same period
+//     (EBIT = pre-tax + interest - other income, net income = pre-tax -
+//     tax - minority, D&A = EBITDA - EBIT, capex = CFO - FCF or
+//     PP&E movement + D&A, EPS = net income / shares, and inverses).
+//  2. Ratio estimates for years the source does not report (Indian vendor
+//     history carries only revenue and net income): the median reported
+//     ratio for this company (EBIT margin, D&A/revenue, capex/revenue...)
+//     applied to that year's reported revenue. Flagged estimated, shown
+//     with the formula, and excluded from assumption evidence in model.js
+//     so an estimate never masquerades as reported history. A field with
+//     no reported component and no reported ratio stays NA, honestly.
+const DERIVE_FIELDS=['revenue','ebit','netIncome','da','capex','cfo','grossProfit','eps',
+ 'pretaxIncome','taxExpense','interest','ebitda','fcf','costOfRevenue'];
+export function deriveFinancials(fin){
+ if(!fin||!Array.isArray(fin.years)||!fin.years.length)return fin;
+ const n=fin.years.length;
+ fin.derived=fin.derived||{};fin.estimated=fin.estimated||{};
+ fin.sources=fin.sources||{};fin.dataQuality=fin.dataQuality||{derived:[],missing:[]};
+ fin.dataQuality.derived=fin.dataQuality.derived||[];
+ const seen=new Set(fin.dataQuality.derived.map(d=>d.field+'|'+d.year+'|'+d.formula));
+ for(const k of DERIVE_FIELDS){
+  if(!Array.isArray(fin[k]))fin[k]=Array(n).fill(null);
+  fin[k]=fin[k].slice(0,n);while(fin[k].length<n)fin[k].push(null);
+  if(!Array.isArray(fin.derived[k]))fin.derived[k]=Array(n).fill(false);
+  if(!Array.isArray(fin.estimated[k]))fin.estimated[k]=Array(n).fill(false);
+  if(!Array.isArray(fin.sources[k]))fin.sources[k]=Array(n).fill(null);
+ }
+ const has=(k,i)=>typeof fin[k]?.[i]==='number'&&isFinite(fin[k][i]);
+ const set=(k,i,value,formula,estimated=false)=>{
+  if(has(k,i)||value==null||!isFinite(value))return false;
+  fin[k][i]=value;fin.derived[k][i]=true;fin.estimated[k][i]=estimated;
+  const prev=fin.sources[k][i];
+  fin.sources[k][i]={tag:estimated?'Derived estimate':'Derived',
+   namespace:prev?.namespace||(fin.market==='IN'?'Derived from reported figures':'SEC EDGAR filing components'),
+   form:prev?.form||'Calculated by ResearchDesk',filed:prev?.filed||'',
+   end:fin.periodEnds?.[i]||prev?.end||null,start:null,accession:prev?.accession||'',
+   derived:true,estimated,formula,...(prev?.url?{url:prev.url}:{})};
+  const note={field:k,year:fin.years[i],periodEnd:fin.periodEnds?.[i]||null,formula,...(estimated?{estimated:true}:{})};
+  const key=k+'|'+fin.years[i]+'|'+formula;
+  if(!seen.has(key)){seen.add(key);fin.dataQuality.derived.push(note);}
+  return true;
+ };
+ // Reject implausible parsed cells (unit misreads) so derivation can
+ // replace them instead of displaying a false figure.
+ for(let i=0;i<n;i++){
+  const rev=fin.revenue[i];
+  if(!(rev>0))continue;
+  if(fin.da[i]>rev){fin.da[i]=null;fin.derived.da[i]=false;}
+  if(Math.abs(fin.ebit[i])>1.5*rev){fin.ebit[i]=null;fin.derived.ebit[i]=false;}
+  if(fin.grossProfit[i]>rev){fin.grossProfit[i]=null;fin.derived.grossProfit[i]=false;}
+  if(fin.capex[i]>2*rev){fin.capex[i]=null;fin.derived.capex[i]=false;}
+ }
+ // Tier 1: exact identities, repeated so chains resolve
+ // (pretax -> EBIT -> EBITDA -> D&A -> capex -> FCF...).
+ for(let pass=0;pass<4;pass++)for(let i=0;i<n;i++){
+  const g=k=>has(k,i)?fin[k][i]:null;
+  const rev=g('revenue'),ebit=g('ebit'),ni=g('netIncome'),da=g('da'),
+   capex=g('capex'),cfo=g('cfo'),gross=g('grossProfit'),pre=g('pretaxIncome'),
+   tax=g('taxExpense'),interest=g('interest'),ebitda=g('ebitda'),fcf=g('fcf'),
+   cost=g('costOfRevenue'),other=has('otherIncome',i)?fin.otherIncome[i]:0,
+   minority=has('minorityIncome',i)?fin.minorityIncome[i]:0,
+   opex=g('operatingExpenses'),sga=g('sga'),rd=has('rd',i)?fin.rd[i]:0;
+  if(pre==null&&ni!=null&&tax!=null)set('pretaxIncome',i,ni+tax+minority,
+   'Net income + income tax + income attributable to noncontrolling interest');
+  if(pre==null&&ebit!=null&&interest!=null)set('pretaxIncome',i,ebit-interest+other,
+   'EBIT - interest expense + other income');
+  if(tax==null&&pre!=null&&ni!=null)set('taxExpense',i,pre-ni-minority,
+   'Pre-tax income - net income - income attributable to noncontrolling interest');
+  if(interest==null&&ebit!=null&&pre!=null)set('interest',i,ebit-pre+other,
+   'EBIT - pre-tax income + other income');
+  if(ebit==null&&pre!=null&&interest!=null)set('ebit',i,pre+interest-other,
+   'Pre-tax income + interest expense - other income');
+  if(ebit==null&&ni!=null&&tax!=null&&interest!=null)set('ebit',i,ni+tax+minority+interest-other,
+   'Net income + income tax + noncontrolling interest + interest expense - other income');
+  if(ebit==null&&gross!=null&&opex!=null)set('ebit',i,gross-opex,
+   'Gross profit - operating expenses');
+  if(ebit==null&&gross!=null&&sga!=null)set('ebit',i,gross-sga-rd,
+   'Gross profit - selling, general and administrative - research and development');
+  if(ebit==null&&ebitda!=null&&da!=null)set('ebit',i,ebitda-da,'EBITDA - depreciation and amortisation');
+  if(ebitda==null&&ebit!=null&&da!=null)set('ebitda',i,ebit+da,'EBIT + depreciation and amortisation');
+  if(da==null&&ebitda!=null&&ebit!=null&&ebitda>ebit)set('da',i,ebitda-ebit,
+   'EBITDA - EBIT (operating income)');
+  if(da==null&&has('depreciation',i)&&has('amortization',i))
+   set('da',i,fin.depreciation[i]+fin.amortization[i],
+    'Depreciation + amortisation of intangible assets (cash-flow components)');
+  if(ni==null&&pre!=null&&tax!=null)set('netIncome',i,pre-tax-minority,
+   'Pre-tax income - income tax - income attributable to noncontrolling interest');
+  if(ni==null&&has('eps',i)&&fin.shares>0)set('netIncome',i,fin.eps[i]*fin.shares,
+   'EPS x shares outstanding');
+  if(gross==null&&rev!=null&&cost!=null)set('grossProfit',i,rev-cost,'Revenue - cost of revenue');
+  if(rev==null&&gross!=null&&cost!=null)set('revenue',i,gross+cost,'Gross profit + cost of revenue');
+  if(cost==null&&rev!=null&&gross!=null)set('costOfRevenue',i,rev-gross,'Revenue - gross profit');
+  if(capex==null&&cfo!=null&&fcf!=null&&cfo-fcf>0)set('capex',i,cfo-fcf,
+   'Operating cash flow - free cash flow');
+  if(cfo==null&&fcf!=null&&capex!=null)set('cfo',i,fcf+capex,'Free cash flow + capex');
+  if(fcf==null&&cfo!=null&&capex!=null)set('fcf',i,cfo-capex,'Operating cash flow - capex');
+  // PP&E movement: closing = opening + capex - D&A (before disposals).
+  const ppe=Array.isArray(fin.ppeHistory)?fin.ppeHistory:null;
+  if(ppe&&i>0&&typeof ppe[i]==='number'&&typeof ppe[i-1]==='number'){
+   if(capex==null&&da!=null&&ppe[i]-ppe[i-1]+da>0)set('capex',i,ppe[i]-ppe[i-1]+da,
+    'Closing PP&E - opening PP&E + depreciation and amortisation (approx. capex, before disposals and impairments)');
+   if(da==null&&capex!=null&&capex-(ppe[i]-ppe[i-1])>0)set('da',i,capex-(ppe[i]-ppe[i-1]),
+    'Capex - increase in PP&E (approx. depreciation, before disposals and impairments)');
+  }
+  if(!has('eps',i)&&ni!=null&&fin.shares>0)set('eps',i,ni/fin.shares,
+   'Net income / shares outstanding');
+ }
+ // Tier 2: ratio estimates from this company's own reported years.
+ const median=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);
+  return s[Math.floor(s.length/2)];};
+ const ratioPairs={
+  ebit:[['revenue','EBIT margin']],
+  netIncome:[['revenue','net income margin']],
+  da:[['revenue','depreciation / revenue'],['ebit','depreciation / EBIT'],['capex','depreciation / capex']],
+  capex:[['revenue','capex / revenue'],['da','capex / depreciation'],['cfo','capex / operating cash flow']],
+  cfo:[['revenue','operating cash flow / revenue'],['netIncome','operating cash flow / net income']],
+  grossProfit:[['revenue','gross margin']],
+  revenue:[['ebit','revenue / EBIT']],
+ };
+ const sane=(field,ratio)=>isFinite(ratio)&&
+  (field==='grossProfit'?ratio>0&&ratio<=1:
+   field==='ebit'||field==='netIncome'?ratio>-1&&ratio<2:
+   field==='da'?ratio>0&&ratio<=0.8:
+   field==='capex'?ratio>0&&ratio<=1.5:
+   field==='cfo'?ratio>-1&&ratio<=1.5:ratio>0&&ratio<20);
+ for(const[field,pairs]of Object.entries(ratioPairs)){
+  for(const[base,label]of pairs){
+   const ratios=[];
+   for(let i=0;i<n;i++){
+    if(fin.estimated[field][i]||fin.estimated[base]?.[i])continue;
+    if(has(field,i)&&has(base,i)&&fin[base][i]>0){
+     const r=fin[field][i]/fin[base][i];
+     if(sane(field,r))ratios.push(r);
+    }
+   }
+   const med=median(ratios);
+   if(med==null)continue;
+   for(let i=0;i<n;i++){
+    if(has(field,i)||!has(base,i)||fin[base][i]<=0)continue;
+    set(field,i,med*fin[base][i],
+     `Estimated: median reported ${label} (${(med*100).toFixed(1)}%${base==='revenue'?'':' of '+base}) x ${base} ${fin.years[i]}; this year was not reported in the source`,true);
+   }
+  }
+ }
+ // EPS history from estimated/reported net income and current shares.
+ for(let i=0;i<n;i++)if(!has('eps',i)&&has('netIncome',i)&&fin.shares>0)
+  set('eps',i,fin.netIncome[i]/fin.shares,'Net income / shares outstanding',
+   !!fin.estimated.netIncome[i]);
+ const last=n-1;
+ fin.dataQuality.missing=['revenue','ebit','netIncome','da','capex']
+  .filter(k=>fin[k][last]==null);
+ fin.dataQuality.latestPeriodEnd=fin.periodEnds?.[last]||fin.dataQuality.latestPeriodEnd||null;
+ if(fin.equity&&fin.netIncome[last]!=null)fin.roe=fin.netIncome[last]/fin.equity;
+ return fin;
+}
 
 // Build aligned annual financials from companyfacts. Pure function for tests.
 // Values in millions of reporting currency, except eps/shares (millions).
@@ -398,7 +558,7 @@ export function buildFinancials(facts,cik){
  const missing=[];
  for(const key of ['revenue','ebit','netIncome','da','capex'])
   if(!V[key]?.length||V[key].at(-1)==null)missing.push(key);
- return{
+ return deriveFinancials({
   currency,
   years:periods.map(p=>p.end.slice(0,4)),
   periodEnds:periods.map(p=>p.end),
@@ -416,9 +576,13 @@ export function buildFinancials(facts,cik){
   },
   dataQuality:{latestPeriodEnd:periods.at(-1)?.end||null,missing,derived:derivedNotes,
    note:derivedNotes.length?'Figures marked derived are calculated from reported filing components; formula shown in source popup and appendix.':'All core figures reported directly in filings.'},
-  sources,
+  sources,ebitda:V.ebitda,costOfRevenue:V.costOfRevenue,
+  operatingExpenses:V.operatingExpenses,sga:V.sga,
+  depreciation:V.depreciation,amortization:V.amortization,
+  minorityIncome:V.minorityIncome,otherIncome:V.otherNonoperating,
+  ppeHistory:V.ppe,
   roe:equity&&V.netIncome.at(-1)!=null?V.netIncome.at(-1)/equity:null,
- };
+ });
 }
 
 async function company(cik,ticker){
@@ -879,7 +1043,7 @@ export function parseAnnualReport(lines,reportYear){
  put('financeCosts',valuesFor(pl,[/^finance costs?\b/,/^interest expended\b/]));
  put('operatingExpenses',valuesFor(pl,[/^operating expenses\b/]));
  put('provisions',valuesFor(pl,[/^provisions and contingencies\b/]));
- put('da',valuesFor(pl,[/^depreciation.*(amortisation|amortization|depletion|expense)/,/^depreciation and amorti[sz]ation\b/]));
+ put('da',valuesFor(pl,[/^depreciation.*(amortisation|amortization|depletion|expense)/,/^depreciation and amorti[sz]ation\b/,/^depreciation on (bank|fixed assets|property)/,/^depreciation\b/]));
  if(!F.da)put('da',valuesFor(cf,[/^depreciation on fixed assets\b/,/^depreciation and amorti[sz]ation\b/]),cfScale);
  put('pretaxIncome',valuesFor(pl,[/^profit before tax\b/,/^profit before share of profit/,/^profit before exceptional/]));
  put('taxExpense',valuesFor(pl,[/^total tax expense\b/,/^tax expense\b/]));
@@ -931,7 +1095,8 @@ export function parseAnnualReport(lines,reportYear){
  put('minorities',valuesFor(bs,[/^non-controlling interests?\b/,/^minority interest\b/]),bsScale);
  put('cfo',valuesFor(cf,[/net cash.*(from|by) operating activities/,/net cash flows? from operating/]),cfScale);
  const capexPair=valuesFor(cf,[/purchase of property,? plant/,/expenditure (for|on) property/,/purchase of fixed assets/,
-  /payments? for (purchase of )?property/,/^capital expenditure\b/]);
+  /payments? for (purchase of )?property/,/^capital expenditure\b/,/purchase of property and equipment/,
+  /capital expenditure on fixed assets/,/payments? for purchase of fixed assets/]);
  if(capexPair)put('capex',capexPair.map(v=>v==null?null:Math.abs(v)),cfScale);
  const divPair=valuesFor(cf,[/dividend(s)? paid/,/payment of dividend/]);
  if(divPair)put('dividends',divPair.map(v=>v==null?null:Math.abs(v)),cfScale);
@@ -981,7 +1146,7 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  const histEbit=annual.map(x=>{const v=crore(raw(x.operatingIncome))??crore(raw(x.ebit));return v||null;});
  const histGross=annual.map(x=>crore(raw(x.grossProfit))||null);
  const histInterest=annual.map(x=>crore(raw(x.interestExpense)));
- const histTax=annual.map(x=>crore(raw(x.incomeTaxExpense)));
+ const histTax=annual.map(x=>{const v=crore(raw(x.incomeTaxExpense));return v||null;});
  const histPretax=annual.map(x=>crore(raw(x.incomeBeforeTax)));
  const histRd=annual.map(x=>crore(raw(x.researchDevelopment)));
  const histCfo=stmt('cashflowStatementHistory',['totalCashFromOperatingActivities','netCashProvidedByOperatingActivities']);
@@ -997,6 +1162,13 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  const histAssets=stmt('balanceSheetHistory',['totalAssets']);
  const histCurrA=stmt('balanceSheetHistory',['totalCurrentAssets']);
  const histCurrL=stmt('balanceSheetHistory',['totalCurrentLiabilities']);
+ const histEbitda=annual.map(x=>crore(raw(x.ebitda))||null);
+ const histCost=annual.map(x=>crore(raw(x.costOfRevenue))||null);
+ const histOpex=annual.map(x=>crore(raw(x.totalOperatingExpenses))||null);
+ const histSga=annual.map(x=>crore(raw(x.sellingGeneralAdministrative))||null);
+ const histOther=annual.map(x=>crore(raw(x.otherOperatingExpenses))??crore(raw(x.netNonOperatingInterestIncomeExpense)));
+ const histMinority=annual.map(x=>crore(raw(x.minorityInterest)));
+ const histPpe=stmt('balanceSheetHistory',['propertyPlantAndEquipment','netTangibleAssets','netPropertyPlantAndEquipment']);
  const n=annual.length,last=n-1;
  let shares=raw(stats.sharesOutstanding)?raw(stats.sharesOutstanding)/1e7:null;
  let sharesFormula=null;
@@ -1035,6 +1207,10 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
    formula:'Operating cash flow (TTM) - free cash flow (TTM)'});
  }
  if(n&&grossProfit[last]==null&&raw(fin.grossProfits)!=null)grossProfit[last]=crore(raw(fin.grossProfits));
+ const ebitda=[...histEbitda];
+ if(n&&ebitda[last]==null&&ebitdaTtm!=null)ebitda[last]=ebitdaTtm;
+ const fcfHist=annual.map(()=>null);
+ if(n&&fcf!=null)fcfHist[last]=fcf;
  if(shares)annual.forEach((x,i)=>{if(netIncome[i]!=null)eps[i]=netIncome[i]/shares;});
  if(n&&raw(stats.lastDividendValue)!=null&&shares)dividends[last]=raw(stats.lastDividendValue)*shares;
  derived.ebit=ebit.map((v,i)=>v!=null&&i===last);
@@ -1072,7 +1248,7 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  if(netIncome[last]==null)missing.push('netIncome');
  if(da[last]==null)missing.push('da');
  if(capex[last]==null)missing.push('capex');
- return{currency:'INR',unit:'crore',market:'IN',years,periodEnds,revenue,ebit,netIncome,da,capex,cfo,
+ return deriveFinancials({currency:'INR',unit:'crore',market:'IN',years,periodEnds,revenue,ebit,netIncome,da,capex,cfo,
   grossProfit,rd:histRd,interest:histInterest,taxExpense:histTax,
   pretaxIncome:histPretax,dividends,assets:histAssets,currentAssets:histCurrA,
   currentLiabilities:histCurrL,cashHistory:histCash,debtHistory:histDebt,
@@ -1080,8 +1256,10 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
   derived,basisChange,beta:raw(stats.beta),riskFreeRate:0.068,equityRiskPremium:0.055,taxRate:0.2517,
   sector:profile.industry||profile.sector||'',industry:profile.industry||'',
   dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing,derived:derivedNotes,basisChange,
-   note:(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':'')+'India figures are a vendor annual summary in INR crore, not exchange XBRL. Latest EBIT, depreciation and capex are derived from TTM margins and cash flow, formulas shown. History for those three is not in the free vendor summary. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.'},
-  sources,roe:raw(fin.returnOnEquity)};
+   note:(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':'')+'India figures are a vendor annual summary in INR crore, not exchange XBRL. EBIT, depreciation and capex are derived from reported components where calculable; years the vendor does not report are estimated from this company median reported ratio and marked estimated, formula shown. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.'},
+  sources,ebitda,fcf:fcfHist,costOfRevenue:histCost,operatingExpenses:histOpex,
+  sga:histSga,otherIncome:histOther,minorityIncome:histMinority,ppeHistory:histPpe,
+  roe:raw(fin.returnOnEquity)});
 }
 // Merge parsed annual-report statements into vendor financials. Annual
 // report wins where it parses and cross-checks against the vendor order
@@ -1116,6 +1294,13 @@ export function mergeAnnualReports(fin,reports){
     if((key==='revenue'||key==='netIncome')&&fin[key][i]>0&&pair[k]>0){
      const r=pair[k]/fin[key][i];if(r<0.2||r>5)return;
     }
+    // Unit-misread guard: depreciation cannot exceed revenue, EBIT
+    // cannot exceed 1.5x revenue, capex cannot exceed 2x revenue.
+    if(fin.revenue[i]>0&&((key==='da'&&pair[k]>fin.revenue[i])||
+     (key==='ebit'&&Math.abs(pair[k])>1.5*fin.revenue[i])||
+     (key==='capex'&&pair[k]>2*fin.revenue[i])||
+     (['interest','taxExpense','pretaxIncome'].includes(key)&&Math.abs(pair[k])>1.5*fin.revenue[i])||
+     (key==='cfo'&&Math.abs(pair[k])>2*fin.revenue[i])))return;
     fin[key][i]=pair[k];
     if(fin.derived?.[key])fin.derived[key][i]=derivedFlag;
     if(fin.sources?.[key])fin.sources[key][i]=src(label,derivedFlag,formula);
@@ -1174,7 +1359,7 @@ export function mergeAnnualReports(fin,reports){
   fin.dataQuality.note=fin.annualReport.note+
    (fin.dataQuality.missing.length?` Still not reported or calculable: ${fin.dataQuality.missing.join(', ')}.`:'');
  }
- return fin;
+ return deriveFinancials(fin);
 }
 // Embedded BSE annual-report index for major listings, harvested
 // 2026-12-22. api.bseindia.com discovery is Akamai-blocked from
@@ -1573,7 +1758,7 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
    const fin=structuredClone(entry.fin);
    fin.bseCode=entry.scrip;
    const reports=structuredClone(entry.reports||[]);
-   if(reports.length)mergeAnnualReports(fin,reports);
+   if(reports.length)mergeAnnualReports(fin,reports);else deriveFinancials(fin);
    const filings=reports.map(r=>({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
     filed:r.filed,accession:r.scrip,url:r.url}));
    const livePrice=meta.regularMarketPrice||null;
@@ -1675,6 +1860,7 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
    ' The vendor summary is shown first; the company annual report is loading in the background and will be cached for the next load if parsing succeeds.';
  }
+ deriveFinancials(fin);
  return{name,ticker:sym,cik:null,sic:'',exchange,...fin,price,priceSource,
   filings,...(usedCache?{vendorCached:true}:{})};
 }

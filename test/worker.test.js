@@ -756,3 +756,35 @@ test('hanging D1 cache read does not stall a cold India load',async()=>{
   assert.ok(company.revenue.at(-1)>16000,'vendor figures present');
  }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
 });
+
+import {deriveFinancials} from '../src/worker.js';
+test('derivation engine: exact identities then labelled ratio estimates, never NA if calculable',()=>{
+ const fin=deriveFinancials({market:'IN',years:['2023','2024','2025','2026'],
+  periodEnds:['2023-03-31','2024-03-31','2025-03-31','2026-03-31'],
+  revenue:[1000,1100,1200,1300],netIncome:[100,110,120,130],
+  ebit:[null,null,null,260],da:[null,null,null,65],capex:[null,null,null,130],
+  cfo:[null,null,null,195],grossProfit:[null,null,null,520],eps:[null,null,null,null],
+  shares:10,derived:{},sources:{},dataQuality:{derived:[],missing:[]}});
+ // History estimated from median reported margins (EBIT 20%, D&A 5%, capex 10%).
+ assert.equal(fin.ebit[0],200);assert.equal(fin.da[0],50);assert.equal(fin.capex[0],100);
+ assert.equal(fin.estimated.ebit[0],true);assert.equal(fin.estimated.ebit[3],false);
+ assert.match(fin.sources.ebit[0].formula,/Estimated: median reported EBIT margin/);
+ assert.equal(fin.eps[0],10);
+ assert.deepEqual(fin.dataQuality.missing,[]);
+ // Exact identity: NI from pre-tax/tax, D&A from EBITDA-EBIT, capex CFO-FCF.
+ const exact=deriveFinancials({years:['2026'],periodEnds:['2026-03-31'],revenue:[1000],
+  pretaxIncome:[200],taxExpense:[50],interest:[20],ebitda:[300],cfo:[180],fcf:[80],
+  shares:10,derived:{},sources:{},dataQuality:{derived:[],missing:[]}});
+ assert.equal(exact.netIncome[0],150);assert.equal(exact.ebit[0],220);
+ assert.equal(exact.da[0],80);assert.equal(exact.capex[0],100);assert.equal(exact.eps[0],15);
+ assert.equal(exact.estimated.da[0],false);
+ // Implausible parsed D&A (unit misread) is rejected and re-derived.
+ const bad=deriveFinancials({years:['2025','2026'],periodEnds:['2025-03-31','2026-03-31'],
+  revenue:[1000,1100],ebit:[200,220],da:[5000,55],netIncome:[100,110],capex:[100,110],
+  shares:10,derived:{},sources:{},dataQuality:{derived:[],missing:[]}});
+ assert.equal(bad.da[0],50);assert.equal(bad.estimated.da[0],true);
+ // No component and no reported ratio: stays NA, honestly flagged.
+ const none=deriveFinancials({years:['2026'],periodEnds:['2026-03-31'],revenue:[1000],
+  netIncome:[100],shares:10,derived:{},sources:{},dataQuality:{derived:[],missing:[]}});
+ assert.equal(none.da[0],null);assert.ok(none.dataQuality.missing.includes('da'));
+});

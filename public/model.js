@@ -95,7 +95,8 @@ const _factor=(factor,observation,effect)=>({factor,observation,effect});
 
 export function companyFactorProfile(h={}){
  const rev=(h.revenue||[]).filter(v=>_finite(v)&&v>0),n=rev.length;
- const ratioSeries=(arr,allowNegative=false)=>(h.revenue||[]).map((r,i)=>{
+ const ratioSeries=(arr,allowNegative=false,field=null)=>(h.revenue||[]).map((r,i)=>{
+  if(field&&h.estimated?.[field]?.[i])return null; // estimates are not evidence
   const v=arr?.[i];
   if(!_finite(v)||!_finite(r)||r<=0)return null;
   if(!allowNegative&&v<=0)return null;
@@ -120,11 +121,11 @@ export function companyFactorProfile(h={}){
  const priorGrowth=growthRates.length>1?_avg(growthRates.slice(0,-1)):cagr;
  const acceleration=latestGrowth-priorGrowth;
  const growthVolatility=_stdev(growthRates);
- const margins=ratioSeries(h.ebit,true);
+ const margins=ratioSeries(h.ebit,true,'ebit');
  const marginTrend=_slope(margins);
  const marginVolatility=_stdev(margins);
- const capexRatios=ratioSeries(h.capex);
- const daRatios=ratioSeries(h.da);
+ const capexRatios=ratioSeries(h.capex,false,'capex');
+ const daRatios=ratioSeries(h.da,false,'da');
  const capexTrend=_slope(capexRatios);
  const daTrend=_slope(daRatios);
  const latestCapexPct=capexRatios.length?capexRatios.at(-1):null;
@@ -138,6 +139,7 @@ export function companyFactorProfile(h={}){
  (h.revenue||[]).forEach((r,i)=>{
   const ni=h.netIncome?.[i],capex=h.capex?.[i];
   if(!_finite(ni)||ni<=0||!_finite(capex))return;
+  if(h.estimated?.capex?.[i]||h.estimated?.cfo?.[i])return;
   if(_finite(h.cfo?.[i]))fcfConversions.push((h.cfo[i]-capex)/ni);
   else if(_finite(h.ebit?.[i])&&_finite(h.da?.[i]))
    fcfConversions.push((h.ebit[i]*(1-taxForProxy)+h.da[i]-capex)/ni);

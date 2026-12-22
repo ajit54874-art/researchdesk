@@ -315,3 +315,16 @@ test('QC warns not blocks when terminal value exceeds EV due to negative forecas
  assert.equal(qc.ok,true,JSON.stringify(qc.failures));
  assert.ok(qc.warnings.some(w=>/over 100%/.test(w.check)));
 });
+
+test('estimated history is excluded from assumption evidence ratios',()=>{
+ const base={revenue:[1000,1100,1200,1300],ebit:[200,220,240,260],da:[50,55,60,65],
+  capex:[100,110,120,130],netIncome:[100,110,120,130],cfo:[150,165,180,195],
+  eps:[10,11,12,13],shares:10,price:100,netDebt:0,equity:1000,dividends:[20,22,24,26]};
+ const reported=companyFactorProfile(base);
+ const estimated=companyFactorProfile({...base,
+  estimated:{ebit:[true,true,true,false],da:[true,true,true,false],capex:[true,true,true,false]}});
+ assert.equal(reported.margins.length,4);
+ assert.equal(estimated.margins.length,1);
+ assert.equal(estimated.capexRatios.length,1);
+ assert.equal(estimated.daRatios.length,1);
+});

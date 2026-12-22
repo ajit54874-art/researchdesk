@@ -205,10 +205,10 @@ function aVals(){const o={};for(const k in assump)o[k]=assump[k].value;return o;
 function renderWork(rec){
  ensureWorkShell();
  for(const k in assump)if(assump[k].autoValue==null)assump[k].autoValue=assump[k].value;
- const fin=(label,arr,key)=>`<tr><td>${label}</td>${arr.map((v,i)=>`<td class="num" onclick="sourcePop('${key}',${i})">${fmt(v,0)}${company.derived?.[key]?.[i]?' <span title="Derived from reported filing components, tap for formula">†</span>':''}</td>`).join('')}</tr>`;
+ const fin=(label,arr,key)=>`<tr><td>${label}</td>${arr.map((v,i)=>`<td class="num" onclick="sourcePop('${key}',${i})">${fmt(v,0)}${company.derived?.[key]?.[i]?' <span title="'+(company.estimated?.[key]?.[i]?'Estimated from this company reported ratio, tap for formula':'Derived from reported filing components, tap for formula')+'">†</span>':''}</td>`).join('')}</tr>`;
  const dq=company.dataQuality||{};
  const dqNote=[dq.predecessor?esc(dq.predecessor.note):'',
-  dq.derived?.length?'† Derived from reported filing components, tap the figure for the formula.':'',
+  dq.derived?.length?'† Derived or estimated from reported figures, tap the figure for the formula.':'',
   dq.missing?.length?`Still not reported or calculable: ${dq.missing.join(', ')}.`:'',dq.basisChange?esc(dq.basisChange.note):'',dq.note?esc(dq.note):''].filter(Boolean).join(' ');
  el('work').innerHTML=`
  <h2>${esc(company.name)} (${company.ticker})</h2>
