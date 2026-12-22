@@ -70,7 +70,7 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  <div class="cover"><div>Rating<b>${esc(prepared.rating)}</b></div><div>Price<b>${money(c.price)}</b></div>
  <div>12-month target<b>${money(v.target12)}</b>${pct(v.ret12)} implied return</div><div>Market cap<b>${mktCap==null?NA:fmt(mktCap,0)+' '+unit}</b></div></div>
  ${sanity}
- <h2>Front page: key estimates and thesis in brief</h2>
+ <h2>Key estimates and thesis in brief</h2>
  <ul>
  <li>Revenue ${fmt(c.revenue.at(-1),0)} ${unit} in ${c.years.at(-1)}, EBIT margin ${pct(latestMargin)}, ROE ${pct(c.roe)}.</li>
  <li>Our estimates assume revenue growth of ${pct(vals.growth)} and EBIT margin of ${pct(vals.ebitMargin)}, against growth of ${pct(v.impliedGrowth)} implied by the current price.</li>

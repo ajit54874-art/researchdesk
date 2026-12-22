@@ -1,15 +1,22 @@
 // Fixed-template PPTX export. No external library or CDN: a .pptx is a ZIP
 // of XML parts, generated here in the browser (stored, uncompressed entries).
-// Every company gets the same 10-slide structure, navy/white design, fonts,
-// positions and tables. Only the numbers and words change.
+// Two templates, one engine. Sell-side: polished external deck, navy/teal,
+// serif display headings, rounded rating cards. Buy-side: blunt internal
+// decision memo deck, charcoal/amber on warm paper, sharp blocks, uppercase
+// headings, INTERNAL stamp. Structure, titles and visual language differ.
 import{valueCompany,fmt,pct,formatAssumption,buySideStance,buyDecision,MODELS,ASSUMPTION_SLIDERS}from'./model.js';
 
 export const PPTX_SLIDE_TITLES={
- sell:['Cover','Front page and key estimates','Investment thesis','Valuation and target price','Sensitivity','Forecasts','Ratios','Risks to rating and target price','Assumptions and company factors','Appendix: sources and disclosures'],
- buy:['Cover','Decision','Variant perception and reverse DCF','Scenarios and probabilities','Sensitivity','Forecasts','Ratios','Pre-mortem, sizing and kill criteria','Assumptions and company factors','Appendix: internal sources and controls']};
+ sell:['Cover','Rating, target and key estimates','Investment thesis','Valuation and target price','Sensitivity','Forecasts','Ratios','Catalysts, risks and rating review','Assumptions and company factors','Appendix: sources and disclosures'],
+ buy:['Decision cover','Decision: Long, Short or Pass','Variant view and reverse DCF','Scenarios, probabilities and asymmetry','Sensitivity: what breaks it','Internal estimates','Drivers and ratios','Pre-mortem, sizing and kill criteria','Assumptions we own','Appendix: internal sources and controls']};
 
 const NAVY='0B1F3A',NAVY2='16365E',TEAL='0B6E4F',LIGHT='E8EDF4',LIGHT2='F2F5F9',GREY='52627A',WHITE='FFFFFF',AMBER='B7791F',RED='A63D40';
 const EMU=914400,W=13.333,H=7.5;
+const CHARCOAL='1C1917',PAPER='F7F2E7',AMBER2='D97706',INK='292524',MUTED='78716C',CREAM='EFE7D6';
+const THEMES={
+ sell:{bg:WHITE,ink:NAVY,accent:TEAL,header:NAVY,sub:'BCD0EA',card:LIGHT2,cardLine:'D9E0EA',font:'Calibri',display:'Georgia',round:true,stamp:'FOR EXTERNAL CLIENTS'},
+ buy:{bg:PAPER,ink:INK,accent:AMBER2,header:CHARCOAL,sub:'F5D6A0',card:CREAM,cardLine:'D6C7A8',font:'Arial',display:'Arial',round:false,stamp:'INTERNAL ONLY'}};
+let _theme=THEMES.sell;
 const clean=s=>String(s??'').replaceAll('\u2014',', ').replaceAll('\u2013','-').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
 const esc=s=>clean(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 let _sym='$';const money=v=>v==null||!isFinite(v)?'n/a':_sym+fmt(v);
@@ -45,14 +52,14 @@ export function zipStore(files){
 let shapeId=1;
 const xfrmP=(x,y,w,h)=>`<p:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></p:xfrm>`;
 const xfrm=(x,y,w,h)=>`<a:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></a:xfrm>`;
-function run(text,{size=14,bold=false,color=NAVY,italic=false}={}){
- return`<a:r><a:rPr lang="en-GB" sz="${Math.round(size*100)}"${bold?' b="1"':''}${italic?' i="1"':''}><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${esc(text)}</a:t></a:r>`;
+function run(text,{size=14,bold=false,color=null,italic=false,font=null}={}){color=color||_theme.ink;font=font||_theme.font;
+ return`<a:r><a:rPr lang="en-GB" sz="${Math.round(size*100)}"${bold?' b="1"':''}${italic?' i="1"':''}><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${font}"/></a:rPr><a:t>${esc(text)}</a:t></a:r>`;
 }
 function para(text,opt={}){
- const{size=14,bold=false,color=NAVY,align='l',spaceAfter=6,bullet=false,italic=false,line=110}=opt;
- const bulletXml=bullet?`<a:buClr><a:srgbClr val="${TEAL}"/></a:buClr><a:buFont typeface="Calibri"/><a:buChar char="\u2022"/>`:'<a:buNone/>';
- const parts=Array.isArray(text)?text:[{text,size,bold,color,italic}];
- return`<a:p><a:pPr algn="${align}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${line*1000}"/></a:lnSpc><a:spcAft><a:spcPts val="${spaceAfter*100}"/></a:spcAft>${bulletXml}</a:pPr>${parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color,italic:p.italic??italic})).join('')}</a:p>`;
+ const{size=14,bold=false,color=null,align='l',spaceAfter=6,bullet=false,italic=false,line=110,font=null}=opt;
+ const bulletXml=bullet?`<a:buClr><a:srgbClr val="${_theme.accent}"/></a:buClr><a:buFont typeface="${_theme.font}"/><a:buChar char="${_theme===THEMES.buy?'\u25AA':'\u2022'}"/>`:'<a:buNone/>';
+ const parts=Array.isArray(text)?text:[{text,size,bold,color:color||_theme.ink,italic,font}];
+ return`<a:p><a:pPr algn="${align}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${line*1000}"/></a:lnSpc><a:spcAft><a:spcPts val="${spaceAfter*100}"/></a:spcAft>${bulletXml}</a:pPr>${parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color??_theme.ink,italic:p.italic??italic,font:p.font??font})).join('')}</a:p>`;
 }
 function textBox(x,y,w,h,paras,{anchor='t',fill=null,lineColor=null}={}){
  const id=shapeId++;
@@ -64,36 +71,46 @@ function rect(x,y,w,h,fill,{round=false,lineColor=null}={}){
  const id=shapeId++;
  return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="${round?'roundRect':'rect'}">${round?'<a:avLst><a:gd name="adj" fmla="val 7000"/></a:avLst>':'<a:avLst/>'}</a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${lineColor?`<a:ln><a:solidFill><a:srgbClr val="${lineColor}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>`;
 }
-function table(x,y,w,rows,colWidths,{headerFill=NAVY,fontSize=11.5,rowH=0.34,aligns=null}={}){
+function table(x,y,w,rows,colWidths,{headerFill=null,fontSize=11.5,rowH=0.34,aligns=null}={}){headerFill=headerFill||_theme.header;
  const id=shapeId++,total=colWidths.reduce((a,b)=>a+b,0);
  const cols=colWidths.map(c=>`<a:gridCol w="${Math.round(w*EMU*c/total)}"/>`).join('');
  const trs=rows.map((row,ri)=>{
   const cells=row.map((cell,ci)=>{
-   const isHeader=ri===0,fill=isHeader?headerFill:(ri%2?LIGHT2:WHITE);
+   const isHeader=ri===0,fill=isHeader?headerFill:(ri%2?_theme.card:_theme.bg);
    const align=aligns?.[ci]||(ci===0?'l':'r');
-   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:NAVY,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
+   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:_theme.ink,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
   }).join('');
   return`<a:tr h="${Math.round(rowH*EMU)}">${cells}</a:tr>`;
  }).join('');
  return`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${xfrmP(x,y,w,rowH*rows.length)}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>${cols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
 function headerFooter(title,page,company,audience){
+ const buy=audience==='buy';
+ if(buy)return[
+  rect(0,0,0.28,H,CHARCOAL),rect(0.28,0,W-0.28,0.14,AMBER2),
+  textBox(0.62,0.34,9.2,0.62,[para(title.toUpperCase(),{size:23,bold:true,color:CHARCOAL,spaceAfter:0})]),
+  rect(10.55,0.3,2.25,0.5,RED),
+  textBox(10.65,0.4,2.05,0.32,[para('INTERNAL ONLY',{size:12,bold:true,color:WHITE,align:'c',spaceAfter:0})]),
+  rect(0.62,1.02,12.15,0.035,CHARCOAL),
+  textBox(0.62,7.08,10.2,0.3,[para(`${company.name} (${company.ticker}) | BUY-SIDE DECISION MEMO | NO PUBLISHED RATING | DRAFT`,{size:9,bold:true,color:MUTED,spaceAfter:0})]),
+  textBox(11.9,7.08,0.9,0.3,[para(String(page).padStart(2,'0'),{size:11,bold:true,color:AMBER2,align:'r',spaceAfter:0})])];
  return[
   rect(0,0,W,0.92,NAVY),
-  textBox(0.55,0.16,8.8,0.55,[para(title,{size:24,bold:true,color:WHITE,spaceAfter:0})],{anchor:'ctr'}),
-  textBox(9.55,0.22,3.25,0.45,[para('ResearchDesk',{size:15,bold:true,color:WHITE,align:'r',spaceAfter:0})],{anchor:'ctr'}),
+  textBox(0.55,0.16,8.8,0.55,[para(title,{size:24,bold:true,color:WHITE,spaceAfter:0,font:'Georgia'})],{anchor:'ctr'}),
+  textBox(9.55,0.2,3.25,0.45,[para('ResearchDesk',{size:15,bold:true,color:WHITE,align:'r',spaceAfter:0,font:'Georgia'}),
+   para('FOR EXTERNAL CLIENTS',{size:8,bold:true,color:'BCD0EA',align:'r',spaceAfter:0})],{anchor:'ctr'}),
   rect(0,0.92,W,0.045,TEAL),
-  textBox(0.55,7.08,9.5,0.3,[para(`${company.name} (${company.ticker}) | ${audience==='buy'?'Buy-side investment committee memo':'Sell-side equity research'} | DRAFT until analyst sign-off`,{size:9,color:GREY,spaceAfter:0})]),
+  textBox(0.55,7.08,9.5,0.3,[para(`${company.name} (${company.ticker}) | Sell-side equity research | DRAFT until analyst sign-off`,{size:9,color:GREY,spaceAfter:0})]),
   textBox(11.9,7.08,0.9,0.3,[para(String(page),{size:10,bold:true,color:GREY,align:'r',spaceAfter:0})])];
 }
 function kpiCards(cards,y=1.35){
  const w=2.92,gap=0.18;let out=[];
  cards.forEach((c,i)=>{
   const x=0.55+i*(w+gap);
-  out.push(rect(x,y,w,1.25,LIGHT2,{round:true,lineColor:'D9E0EA'}));
-  out.push(rect(x,y,w,0.07,i===1?TEAL:NAVY));
-  out.push(textBox(x+0.18,y+0.16,w-0.36,0.32,[para(c.label,{size:10.5,bold:true,color:GREY,spaceAfter:0})]));
-  out.push(textBox(x+0.18,y+0.46,w-0.36,0.5,[para(c.value,{size:21,bold:true,color:NAVY,spaceAfter:0})]));
+  out.push(rect(x,y,w,1.25,_theme.card,{round:_theme.round,lineColor:_theme.cardLine}));
+  out.push(rect(x,y,w,0.07,i===1?_theme.accent:_theme.header));
+  out.push(textBox(x+0.18,y+0.16,w-0.36,0.32,[para(_theme===THEMES.buy?c.label.toUpperCase():c.label,{size:10.5,bold:true,color:_theme===THEMES.buy?MUTED:GREY,spaceAfter:0})]));
+  out.push(textBox(x+0.18,y+0.46,w-0.36,0.5,[para(c.value,{size:21,bold:true,color:_theme.ink,spaceAfter:0,font:_theme.display})]));
   if(c.sub)out.push(textBox(x+0.18,y+0.94,w-0.36,0.28,[para(c.sub,{size:9.5,color:GREY,spaceAfter:0})]));
  });
  return out.join('');
@@ -129,6 +146,7 @@ function ratioRows(d){
   ['Net debt, '+unitOf(c),num(c.netDebt),'','','']];
 }
 function buildSlides(d){
+ _theme=d.audience==='buy'?THEMES.buy:THEMES.sell;
  _sym=d.company.currency==='INR'?'₹':'$';
  const c=d.company,v=d.valuation,bear=d.bear,bull=d.bull,vals=d.vals,h=d.horizon,buy=d.audience==='buy';
  const date=d.date||new Date().toLocaleDateString('en-GB');
@@ -137,20 +155,20 @@ function buildSlides(d){
  const slides=[];
  // 1 Cover
  slides.push([
-  rect(0,0,W,H,NAVY),rect(0,5.92,W,0.08,TEAL),
-  textBox(0.7,0.55,7.5,0.5,[para('ResearchDesk',{size:20,bold:true,color:WHITE,spaceAfter:0})]),
-  textBox(9.4,0.62,3.2,0.4,[para(buy?'BUY-SIDE MEMO':'SELL-SIDE RESEARCH',{size:12,bold:true,color:'BCD0EA',align:'r',spaceAfter:0})]),
-  textBox(0.7,1.55,11.9,1.25,[para(`${c.name} (${c.ticker})`,{size:40,bold:true,color:WHITE,spaceAfter:4}),
-   para(c.sector||'',{size:15,color:'BCD0EA',spaceAfter:0})]),
+  rect(0,0,W,H,buy?CHARCOAL:NAVY),rect(0,5.92,W,0.08,buy?AMBER2:TEAL),...(buy?[rect(0,0,0.28,H,AMBER2),rect(9.9,0.42,2.75,0.55,RED),textBox(10.0,0.55,2.55,0.32,[para('INTERNAL ONLY',{size:13,bold:true,color:WHITE,align:'c',spaceAfter:0})])]:[]),
+  textBox(0.7,0.55,7.5,0.5,[para(buy?'RESEARCHDESK // INVESTMENT COMMITTEE':'ResearchDesk',{size:buy?14:20,bold:true,color:WHITE,spaceAfter:0,font:_theme.display})]),
+  textBox(9.4,0.62,3.2,0.4,[para(buy?'':'SELL-SIDE RESEARCH',{size:12,bold:true,color:_theme.sub,align:'r',spaceAfter:0})]),
+  textBox(0.7,1.55,11.9,1.25,[para(buy?`${c.name} (${c.ticker})`.toUpperCase():`${c.name} (${c.ticker})`,{size:buy?34:40,bold:true,color:WHITE,spaceAfter:4,font:_theme.display}),
+   para(c.sector||'',{size:15,color:_theme.sub,spaceAfter:0})]),
   textBox(0.7,3.05,11.9,0.55,[para(buy?`Decision: ${dec.call} | ${dec.conviction} conviction | Indicative size ${pct(dec.indicativeSizeNav)} of NAV. No published rating.`:`${d.rating} | 12-month target price ${money(v.target12)}`,{size:22,bold:true,color:WHITE,spaceAfter:0})]),
   ...(buy?[['Call',dec.call],['Price / entry',money(c.price)],['Probability-weighted value',money(sc.weightedValue)],['Expected return a year',pct(sc.annualisedExpected)]]:[['Rating',d.rating],['Price',money(c.price)],['12-month target price',money(v.target12)],[`${h}-year target`,money(v.target)]]).map((k,i)=>{
    const x=0.7+i*3.02;
-   return rect(x,4.05,2.82,1.28,NAVY2,{round:true})+
-    textBox(x+0.2,4.22,2.45,0.32,[para(k[0],{size:10.5,bold:true,color:'BCD0EA',spaceAfter:0})])+
+   return rect(x,4.05,2.82,1.28,buy?INK:NAVY2,{round:_theme.round,lineColor:buy?AMBER2:null})+
+    textBox(x+0.2,4.22,2.45,0.32,[para(buy?k[0].toUpperCase():k[0],{size:10.5,bold:true,color:_theme.sub,spaceAfter:0})])+
     textBox(x+0.2,4.56,2.45,0.62,[para(k[1],{size:k[1].length>18?15:20,bold:true,color:WHITE,spaceAfter:0})]);
   }),
-  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?(c.annualReport?'INR crore, company annual report (BSE filing)':'INR crore, vendor annual summary'):'SEC EDGAR XBRL (10-K)'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:'BCD0EA',spaceAfter:2}),
-   para('Automatically generated draft. Not personal investment advice. Forecasts are model estimates, not company guidance or consensus.',{size:10,color:'BCD0EA',spaceAfter:0})])].join(''));
+  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?(c.annualReport?'INR crore, company annual report (BSE filing)':'INR crore, vendor annual summary'):'SEC EDGAR XBRL (10-K)'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:_theme.sub,spaceAfter:2}),
+   para('Automatically generated draft. Not personal investment advice. Forecasts are model estimates, not company guidance or consensus.',{size:10,color:_theme.sub,spaceAfter:0})])].join(''));
  // 2 Key points
  const keyPoints=[
   `Revenue ${num(c.revenue.at(-1))} ${unitOf(c)} in ${latestYear}, EBIT margin ${pct(ebitMargin)}, ROE ${pct(c.roe)}.`,
@@ -161,14 +179,14 @@ function buildSlides(d){
      :`Rating is set on 12-month total return only. Longer horizons show total and annualised return.`,
   v.sanity?'Sanity check: model value is more than 40% from price. Rating withheld until the analyst reconciles the gap in writing.'
           :`Assumed growth ${pct(vals.growth)}, EBIT margin ${pct(vals.ebitMargin)}, WACC ${pct(vals.wacc)}, all company-specific and evidence based.`];
- slides.push([...headerFooter(buy?'Decision':'Front page and key estimates',2,c,d.audience),
+ slides.push([...headerFooter(buy?'Decision: Long, Short or Pass':'Rating, target and key estimates',2,c,d.audience),
   kpiCards([{label:'Price',value:money(c.price)},{label:`${h}-year target`,value:money(v.target),sub:`${pct(v.totalReturn)} total`},
    {label:'Bear / Bull',value:`${money(bear.target)} / ${money(bull.target)}`},{label:buy?'Call':'Rating',value:buy?dec.call:d.rating}],1.25),
   textBox(0.65,2.95,12.05,3.15,bullets(keyPoints,16)),
-  rect(0.65,6.18,12.05,0.62,NAVY,{round:true}),
+  rect(0.65,6.18,12.05,0.62,buy?CHARCOAL:NAVY,{round:_theme.round}),
   textBox(0.9,6.32,11.55,0.38,[para(buy?`Decision: ${dec.call}. ${dec.reason}`:'Bottom line for clients: Buy above 15% 12-month return, Sell below 0%, otherwise Hold. Every assumption is traceable to filing evidence.',{size:12.5,bold:true,color:WHITE,spaceAfter:0})],{anchor:'ctr'})].join(''));
  // 3 Thesis
- slides.push([...headerFooter(buy?'Variant perception and reverse DCF':'Investment thesis',3,c,d.audience),
+ slides.push([...headerFooter(buy?'Variant view and reverse DCF':'Investment thesis',3,c,d.audience),
   textBox(0.65,1.35,7.55,5.35,[
    para(buy?`The price implies growth of ${pct(v.impliedGrowth)}. Our internal view assumes growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}. The position only works if our side of that gap is right, and we own the downside if it is not.`:`The gap between price and value is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. For clients, estimate delivery against that implied path is what moves the rating.`,{size:16,spaceAfter:14,line:118}),
    ...bullets([
@@ -176,7 +194,7 @@ function buildSlides(d){
     'Assumptions are derived from this company only: revenue acceleration, margin and capex trends, FCF conversion, leverage, ROE, size and SIC.',
     buy?'The position only works if our variant view on growth or margin is right. Break triggers are on slide 8.'
        :'Catalysts: next filing, guidance change, margin delivery against the assumption range, capex intensity, capital return.'],15)]),
-  rect(8.55,1.35,4.2,5.3,LIGHT2,{round:true,lineColor:'D9E0EA'}),
+  rect(8.55,1.35,4.2,5.3,_theme.card,{round:_theme.round,lineColor:_theme.cardLine}),
   textBox(8.85,1.6,3.65,4.9,[
    para(buy?'Evidence we need':'What must go right',{size:16,bold:true,spaceAfter:10}),
    ...bullets([`Revenue growth near ${pct(vals.growth)} near term`,`EBIT margin near ${pct(vals.ebitMargin)}`,`Capex intensity falling toward depreciation`,`No filing restatement or leverage shock`],13.5),
@@ -188,17 +206,17 @@ function buildSlides(d){
   ['Blended model value today',money(v.pv),'100%'],
   [`${h}-year target`,money(v.target),''],
   ['Current price',money(c.price),'']];
- const barItems=[['Bear',bear.target,RED],['Base target',v.target,TEAL],['Bull',bull.target,NAVY],['Price',c.price,AMBER]];
+ const barItems=[['Bear',bear.target,RED],['Base target',v.target,buy?AMBER2:TEAL],['Bull',bull.target,buy?CHARCOAL:NAVY],['Price',c.price,AMBER]];
  const maxBar=Math.max(...barItems.map(b=>b[1]||0),1);
  const bars=barItems.map((b,i)=>{
   const y=4.35+i*0.58,w=Math.max(0.25,7.4*(b[1]||0)/maxBar);
   return textBox(0.65,y,1.65,0.4,[para(b[0],{size:12,bold:true,spaceAfter:0})],{anchor:'ctr'})+
-   rect(2.35,y+0.04,w,0.34,b[2],{round:true})+
+   rect(2.35,y+0.04,w,0.34,b[2],{round:_theme.round})+
    textBox(2.45+w,y,1.5,0.4,[para(money(b[1]),{size:12,bold:true,spaceAfter:0})],{anchor:'ctr'});
  }).join('');
- slides.push([...headerFooter(buy?'Scenarios and probabilities':'Valuation and target price',4,c,d.audience),
+ slides.push([...headerFooter(buy?'Scenarios, probabilities and asymmetry':'Valuation and target price',4,c,d.audience),
   table(0.65,1.3,7.1,modelRows,[3.4,1.9,1.1],{fontSize:12,rowH:0.38}),
-  rect(8.15,1.3,4.55,2.65,LIGHT2,{round:true,lineColor:'D9E0EA'}),
+  rect(8.15,1.3,4.55,2.65,_theme.card,{round:_theme.round,lineColor:_theme.cardLine}),
   textBox(8.45,1.52,4.0,2.25,[
    para('How to read this',{size:15,bold:true,spaceAfter:8}),
    ...bullets(buy?[`Downside to bear ${pct(downside)}, upside to bull ${pct(upside)}.`,
@@ -210,7 +228,7 @@ function buildSlides(d){
   textBox(0.65,3.95,8,0.4,[para(buy?'Scenario values, horizon':'Football field, target horizon',{size:15,bold:true,spaceAfter:0})]),
   bars].join(''));
  // 5 Sensitivity
- slides.push([...headerFooter('Sensitivity',5,c,d.audience),
+ slides.push([...headerFooter(buy?'Sensitivity: what breaks it':'Sensitivity',5,c,d.audience),
   textBox(0.65,1.28,12.05,0.75,[para(`${h}-year target sensitivity to EBIT margin (rows) and revenue growth (columns). Centre cell is the base case at margin ${pct(vals.ebitMargin)} and growth ${pct(vals.growth)}, WACC held at ${pct(vals.wacc)}.`,{size:13.5,color:GREY,spaceAfter:0})]),
   table(1.55,2.25,10.25,sensitivityRows(d),[1.7,1.7,1.7,1.7,1.7,1.7],{fontSize:14,rowH:0.58,aligns:['l','r','r','r','r','r']}),
   textBox(0.65,6.05,12.05,0.75,[para(buy?'Sensitivity is mechanical and is not a probability range. Use it to test whether sizing survives the bear case, not to justify a larger position.':'Sensitivity is mechanical. It does not change the rating, which is set on 12-month total return, and it is not a probability range. Bear and bull cases are on slide 4.',{size:12,color:GREY,spaceAfter:0})])].join(''));
@@ -227,13 +245,13 @@ function buildSlides(d){
   ['Revenue',...c.revenue.map(x=>num(x))],
   ['EBIT',...c.ebit.map(x=>num(x))],
   ['Net income',...c.netIncome.map(x=>num(x))]];
- slides.push([...headerFooter('Forecasts',6,c,d.audience),
+ slides.push([...headerFooter(buy?'Internal estimates':'Forecasts',6,c,d.audience),
   textBox(0.65,1.22,12,0.4,[para('Forecast, model estimates from the assumptions on slide 9', {size:14,bold:true,spaceAfter:0})]),
   table(0.65,1.68,12.05,forecastRows,[3.1,1.8,1.8,1.8,1.8,1.8],{fontSize:12.5,rowH:0.42}),
   textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?(c.annualReport?'INR crore, annual report':'INR crore vendor summary'):'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
   table(0.65,5.3,12.05,histRows,[3.1,...(c.years||[]).map(()=>1.8)],{fontSize:11.5,rowH:0.36})].join(''));
  // 7 Ratios
- slides.push([...headerFooter('Ratios',7,c,d.audience),
+ slides.push([...headerFooter(buy?'Drivers and ratios':'Ratios',7,c,d.audience),
   table(0.85,1.45,11.65,ratioRows(d),[3.4,2.05,2.05,2.05,2.05],{fontSize:13,rowH:0.5}),
   textBox(0.85,6.15,11.65,0.7,[para('Ratios use the current price where shown. Forecast ratios move with the assumption sliders in ResearchDesk and must be regenerated after any analyst change.',{size:12,color:GREY,spaceAfter:0})])].join(''));
  // 8 Risks / buy-side decision
@@ -250,7 +268,7 @@ function buildSlides(d){
      'Capex staying above depreciation while FCF conversion falls.',
      'Higher discount rates, leverage shock, or filing restatement.'],14.5)])].join(''));
  }else{
-  slides.push([...headerFooter('Risks to rating and target price',8,c,d.audience),
+  slides.push([...headerFooter('Catalysts, risks and rating review',8,c,d.audience),
    textBox(0.65,1.4,5.9,5.2,[para('Catalysts and what to watch',{size:16,bold:true,spaceAfter:10}),
     ...bullets(['Next filing and any guidance change.','Margin delivery against the assumption range on slide 9.',
      'Capex intensity and free cash flow conversion.','Capital return, buybacks and leverage.'],15)]),
@@ -265,7 +283,7 @@ function buildSlides(d){
   const f=(a.factors||[])[0];
   assumptionRows.push([ASSUMPTION_SLIDERS[k]?.label||k,formatAssumption(k,vals[k]),a.confidence||'n/a',f?`${f.factor}: ${f.observation}`:'See report appendix']);
  }
- slides.push([...headerFooter('Assumptions and company factors',9,c,d.audience),
+ slides.push([...headerFooter(buy?'Assumptions we own':'Assumptions and company factors',9,c,d.audience),
   textBox(0.65,1.2,12.05,0.65,[para(`${d.horizonProfile?.label||h+' year'} basis: ${d.horizonProfile?.basis||''} Full factor table for every assumption is in the written report.`,{size:11.5,color:GREY,spaceAfter:0})]),
   table(0.65,1.95,12.05,assumptionRows.slice(0,15),[2.1,1.55,1.55,6.85],{fontSize:10.5,rowH:0.315,aligns:['l','r','l','l']})].join(''));
  // 10 Appendix
@@ -283,7 +301,7 @@ function buildSlides(d){
     ...(c.dataQuality?.missing?.length?['Not reported or calculable from source data: '+c.dataQuality.missing.join(', ')+'.']:[]),
     ...(d.reconciliation?.adjustments?.length?[`Agent assumptions were reconciled inside evidence ranges before generation (${d.reconciliation.adjustments.length} adjustment(s), detailed in the written report).`]
       :['Agent assumptions passed the sanity check without adjustment, or analyst-set values were used exactly as entered.'])],13.5)]),
-  rect(8.55,1.4,4.15,5.25,LIGHT2,{round:true,lineColor:'D9E0EA'}),
+  rect(8.55,1.4,4.15,5.25,_theme.card,{round:_theme.round,lineColor:_theme.cardLine}),
   textBox(8.82,1.62,3.65,4.9,[
    para('Disclosures',{size:15,bold:true,spaceAfter:9}),
    ...bullets(buy?['DRAFT until named analyst sign-off.','Internal buy-side memo. No published rating, not for external distribution.','Analyst must record personal holdings and conflicts before the committee relies on this.','Not investment advice.']
@@ -296,8 +314,8 @@ function buildSlides(d){
 // ---------- PPTX package ----------
 const XML_HEAD='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS='xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
-function slideXml(shapes){
- return XML_HEAD+`<p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${WHITE}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
+function slideXml(shapes,bg=WHITE){
+ return XML_HEAD+`<p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
 }
 const relsXml=items=>XML_HEAD+`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map((r,i)=>`<Relationship Id="rId${i+1}" Type="${r.type}" Target="${r.target}"/>`).join('')}</Relationships>`;
 const REL={
@@ -309,11 +327,11 @@ const REL={
  coreProps:'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties',
  extProps:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties',
  tableStyles:'http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles'};
-function themeXml(){
+function themeXml(audience){const t=audience==='buy'?THEMES.buy:THEMES.sell;
  const fills=['<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>','<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"/></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="50000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>','<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'];
  return XML_HEAD+`<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="ResearchDesk"><a:themeElements>
- <a:clrScheme name="ResearchDesk"><a:dk1><a:srgbClr val="${NAVY}"/></a:dk1><a:lt1><a:srgbClr val="${WHITE}"/></a:lt1><a:dk2><a:srgbClr val="${NAVY2}"/></a:dk2><a:lt2><a:srgbClr val="${LIGHT}"/></a:lt2><a:accent1><a:srgbClr val="${TEAL}"/></a:accent1><a:accent2><a:srgbClr val="${NAVY2}"/></a:accent2><a:accent3><a:srgbClr val="${GREY}"/></a:accent3><a:accent4><a:srgbClr val="${AMBER}"/></a:accent4><a:accent5><a:srgbClr val="${RED}"/></a:accent5><a:accent6><a:srgbClr val="${TEAL}"/></a:accent6><a:hlink><a:srgbClr val="0B4F8A"/></a:hlink><a:folHlink><a:srgbClr val="${GREY}"/></a:folHlink></a:clrScheme>
- <a:fontScheme name="ResearchDesk"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>
+ <a:clrScheme name="ResearchDesk"><a:dk1><a:srgbClr val="${t.ink}"/></a:dk1><a:lt1><a:srgbClr val="${t.bg}"/></a:lt1><a:dk2><a:srgbClr val="${t.header}"/></a:dk2><a:lt2><a:srgbClr val="${t.card}"/></a:lt2><a:accent1><a:srgbClr val="${t.accent}"/></a:accent1><a:accent2><a:srgbClr val="${NAVY2}"/></a:accent2><a:accent3><a:srgbClr val="${GREY}"/></a:accent3><a:accent4><a:srgbClr val="${AMBER}"/></a:accent4><a:accent5><a:srgbClr val="${RED}"/></a:accent5><a:accent6><a:srgbClr val="${TEAL}"/></a:accent6><a:hlink><a:srgbClr val="0B4F8A"/></a:hlink><a:folHlink><a:srgbClr val="${GREY}"/></a:folHlink></a:clrScheme>
+ <a:fontScheme name="ResearchDesk"><a:majorFont><a:latin typeface="${t.display}"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="${t.font}"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>
  <a:fmtScheme name="ResearchDesk"><a:fillStyleLst>${fills.join('')}</a:fillStyleLst>
  <a:lnStyleLst>${[6350,12700,19050].map(w=>`<a:ln w="${w}" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln>`).join('')}</a:lnStyleLst>
  <a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst>
@@ -362,10 +380,10 @@ export function buildReportPptx(data){
   {name:'ppt/slideMasters/_rels/slideMaster1.xml.rels',data:relsXml([{type:REL.slideLayout,target:'../slideLayouts/slideLayout1.xml'},{type:REL.theme,target:'../theme/theme1.xml'}])},
   {name:'ppt/slideLayouts/slideLayout1.xml',data:layoutXml()},
   {name:'ppt/slideLayouts/_rels/slideLayout1.xml.rels',data:relsXml([{type:REL.slideMaster,target:'../slideMasters/slideMaster1.xml'}])},
-  {name:'ppt/theme/theme1.xml',data:themeXml()},
+  {name:'ppt/theme/theme1.xml',data:themeXml(data.audience)},
   {name:'ppt/tableStyles.xml',data:XML_HEAD+'<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'},
   ...slides.flatMap((s,i)=>[
-   {name:`ppt/slides/slide${i+1}.xml`,data:slideXml(s)},
+   {name:`ppt/slides/slide${i+1}.xml`,data:slideXml(s,i===0?(data.audience==='buy'?CHARCOAL:NAVY):(data.audience==='buy'?PAPER:WHITE))},
    {name:`ppt/slides/_rels/slide${i+1}.xml.rels`,data:relsXml([{type:REL.slideLayout,target:'../slideLayouts/slideLayout1.xml'}])}])];
  const safe=String(data.company.ticker||'company').replace(/[^A-Za-z0-9_-]/g,'');
  return{bytes:zipStore(files),filename:`ResearchDesk-${safe}-${data.audience==='buy'?'buy-side':'sell-side'}-${data.horizon}year.pptx`,

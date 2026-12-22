@@ -649,7 +649,7 @@ export function qcReport({company:c,assumptions:assump,values:a,selected:sel,hor
  if(audience==='sell'){
   if(!expectedRating)fail('Sell-side rating cannot be set.','A sell-side report needs a price and 12-month target before a Buy, Hold or Sell rating.');
   if(v&&!v.sanity&&v.rating!==expectedRating)fail('Sell-side rating does not match the 12-month return band.','Set rating only from 12-month total return: Buy above 15%, Hold 0% to 15%, Sell below 0%.');
-  for(const required of ['front page','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures'])if(!sections.includes(required))fail(`Sell-side report is missing the ${required} section.`,'Add the missing external-client section before generating.');
+  for(const required of ['key estimates','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures'])if(!sections.includes(required))fail(`Sell-side report is missing the ${required} section.`,'Add the missing external-client section before generating.');
   if(sections.includes('sizing'))fail('Sell-side report contains buy-side position sizing.','Remove internal sizing from the external client report.');
  }else if(audience==='buy'){
   if(cover&&!/no published rating/i.test(String(cover.rating||'')))fail('Buy-side memo shows a published rating.','Remove the rating. Buy-side memos show expected return, downside and sizing for the investment committee.');
@@ -808,7 +808,7 @@ export function prepareReport({company,assumptions,values,selected,horizon=1,aud
  const bull=valueCompany(company,{...finalValues,growth:finalValues.growth+deltas.growthDelta,ebitMargin:finalValues.ebitMargin+deltas.marginDelta},sel,horizon);
  const rating=audience==='buy'?'No published rating':(valuation.sanity?'Rating withheld, sanity check':(valuation.rating||'Rating unavailable, price missing')+(valuation.rating?' (model implied)':''));
  const cover={rating,price:fmt(company?.price),target:fmt(valuation.target),totalReturn:pct(valuation.totalReturn),annualised:pct(valuation.annualised)};
- const sections=audience==='sell'?['front page','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures']:['decision','thesis','variant perception','market-implied expectations','business in brief','key drivers','scenarios','catalysts','pre-mortem','position','kill criteria'];
+ const sections=audience==='sell'?['key estimates','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures']:['decision','thesis','variant perception','market-implied expectations','business in brief','key drivers','scenarios','catalysts','pre-mortem','position','kill criteria'];
  const sellRatingWord=valuation.rating;
  const decision=buyDecision({valuation,bear,bull,price:company?.price,horizon,probabilities:scenarioProbabilities,config:decisionConfig,sellRating:sellRatingWord});
  const scenarios=decision.scenarios;
