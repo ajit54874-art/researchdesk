@@ -1,175 +1,191 @@
-// Report documents. Sell-side and buy-side are different products, not the
-// same text with a different heading:
-//
-// Sell-side (external clients): published rating on 12-month return, target
-// price, investment thesis, catalysts, estimates, risks to the rating,
-// rating definitions and firm disclosures (analyst certification, conflicts,
-// distribution). No position sizing, no portfolio language.
-//
-// Buy-side (internal investment committee): no published rating and no
-// target price. Internal stance, decision asked, variant view against what
-// the price already implies, scenario asymmetry, position sizing from a
-// risk budget, entry/add/trim/exit triggers, monitoring dashboard and kill
-// criteria, ending in a plain IC conclusion paragraph. Never for external
-// distribution.
-//
-// Shared legitimately: the underlying filing financials, forecast table and
-// assumption evidence, because both sides work from the same numbers. The
-// framing, decision language and required sections around them differ.
-import{fmt,pct,formatAssumption,buySideStance,MODELS}from'./model.js';
-
+// Two different products from one fact pack and valuation engine, per
+// Buy_vs_Sell_Side_Agent_Spec.docx. Sell-side: comprehensive external report,
+// rating then explanation. Buy-side: short internal decision memo, decision
+// then evidence, Long / Short / Pass. Numbers are calculated in model.js;
+// this file only writes commentary around supplied figures. Missing data is
+// stated as Not available, never guessed. No interactive decision box: the
+// buy-side decision is a plain header, per product owner rule.
+import{fmt,pct,formatAssumption,valueCompany,MODELS}from'./model.js';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const modelName=id=>MODELS.find(m=>m.id===id)?.name||id;
+const NA='Not available';
 
 export function buildReportHtml({company:c,prepared,selected:sel,horizon,audience,manualKeys=[],date}){
  const v=prepared.valuation,bear=prepared.bear,bull=prepared.bull,vals=prepared.values;
- const buy=audience==='buy';
- const sym=c.currency==='INR'?'₹':'$';
- const unit=c.unit==='crore'?'INR crore':(c.currency||'USD')+' m';
- const money=x=>sym+fmt(x);
- const when=date||new Date().toLocaleDateString('en-GB');
- const stance=buySideStance(v,bear,c.price);
- const downside=bear.target/c.price-1,upside=bull.target/c.price-1;
- const downsideToday=(isFinite(bear.pv)?bear.pv:bear.target)/c.price-1;
- const asymmetry=downside<0?upside/Math.abs(downside):null;
+ const buy=audience==='buy',dec=prepared.decision,sc=prepared.scenarios;
+ const sym=c.currency==='INR'?'₹':'$',unit=c.unit==='crore'?'INR crore':(c.currency||'USD')+' m';
+ const money=x=>sym+fmt(x),when=date||new Date().toLocaleDateString('en-GB');
  const latestMargin=c.ebit.at(-1)/c.revenue.at(-1);
+ const mktCap=c.shares&&c.price?c.shares*c.price:null;
+ const compliance=`<p class="small">Automatically generated draft. Not personal investment advice. DRAFT until named analyst sign-off. No analyst name, certification, company meeting or conflict disclosure is fabricated by this tool. Publishing recommendations can fall under rules such as the EU Market Abuse Regulation, FINRA rules in the US, or SEBI research analyst rules in India. Get legal review before release.</p>`;
+ const sanity=v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(vals.growth)}. ${buy?'Call is Pass until the analyst reconciles that gap in writing.':'Rating is withheld until the analyst reconciles that gap in writing.'}</p>`:'';
  const reconciliation=prepared.reconciliation;
-
- const sanity=v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(vals.growth)}. ${buy?'Do not size a position until the analyst reconciles that gap in writing.':'Do not publish until the analyst reconciles that gap in writing.'}</p>`:'';
-
  const reconciliationHtml=reconciliation.adjustments.length?`<h3>Assumption reconciliation</h3>
- <p>Starting model value was ${money(reconciliation.initialValuation?.pv)} a share against a price of ${money(c.price)}. Before generating this ${buy?'memo':'report'}, agent-selected assumptions were reconciled inside their evidence ranges to a model value of ${money(v.pv)} a share. No assumption was moved outside its range shown below.</p>
+ <p>Starting model value was ${money(reconciliation.initialValuation?.pv)} a share against a price of ${money(c.price)}. Agent-selected assumptions were reconciled inside their evidence ranges to ${money(v.pv)} a share. No assumption was moved outside its range.</p>
  <table><tr><th>Assumption</th><th>Agent starting value</th><th>Reconciled value</th><th>Range used</th><th>Reason</th></tr>
- ${reconciliation.adjustments.map(adj=>`<tr><td>${esc(adj.key)}</td><td>${formatAssumption(adj.key,adj.from)}</td><td>${formatAssumption(adj.key,adj.to)}</td><td>${adj.range?formatAssumption(adj.key,adj.range[0])+' to '+formatAssumption(adj.key,adj.range[1]):'n/a'} (${esc(adj.rangeSource||'evidence range')})</td><td>${esc(adj.reason)}</td></tr>`).join('')}</table>`
- :(manualKeys.length?`<h3>Assumption reconciliation</h3><p>Analyst-set assumption(s) (${esc(manualKeys.join(', '))}) were used exactly as entered. No auto-reconciliation was applied to analyst-set values.</p>`
+ ${reconciliation.adjustments.map(a=>`<tr><td>${esc(a.key)}</td><td>${formatAssumption(a.key,a.from)}</td><td>${formatAssumption(a.key,a.to)}</td><td>${a.range?formatAssumption(a.key,a.range[0])+' to '+formatAssumption(a.key,a.range[1]):NA} (${esc(a.rangeSource||'evidence range')})</td><td>${esc(a.reason)}</td></tr>`).join('')}</table>`
+ :(manualKeys.length?`<h3>Assumption reconciliation</h3><p>Analyst-set assumption(s) (${esc(manualKeys.join(', '))}) were used exactly as entered. No auto-reconciliation was applied.</p>`
  :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is ${money(v.pv)} a share against a price of ${money(c.price)}.</p>`);
-
- const factorTable=`<h3>Company factor table by assumption</h3>
- <p class="small">Each agent assumption is derived from this company's own filing history. Beta is labelled as a proxy where no market beta is connected, and multiples start from this stock's own current multiple with a quality haircut, not a sector generic.</p>
- <table><tr><th>Assumption</th><th>Value used</th><th>Company factors</th></tr>
- ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')}</td></tr>`).join('')}</table>`;
-
- const estimates=`<h3>Historical financials, ${unit}</h3>
- <table><tr><th>${unit}</th>${c.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(c.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
- <tr><td>Revenue</td>${c.revenue.map((x,i)=>`<td>${fmt(x,0)}${c.derived?.revenue?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>EBIT</td>${c.ebit.map((x,i)=>`<td>${fmt(x,0)}${c.derived?.ebit?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>Net income</td>${c.netIncome.map((x,i)=>`<td>${fmt(x,0)}${c.derived?.netIncome?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>EPS, ${esc(c.currency||'USD')}</td>${(c.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
- <h3>Forecast, ${unit}</h3>
- <table><tr><th>Forecast year</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
- <tr><td>Revenue</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.revenue,0)}</td>`).join('')}</tr>
- <tr><td>EBIT</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.ebit,0)}</td>`).join('')}</tr>
- <tr><td>Net income</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.netIncome,0)}</td>`).join('')}</tr>
- <tr><td>Free cash flow to firm</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcff,0)}</td>`).join('')}</tr>
- <tr><td>Free cash flow to equity</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcfe,0)}</td>`).join('')}</tr>
- <tr><td>EPS, ${esc(c.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${c.shares?fmt(r.netIncome/c.shares):'n/a'}</td>`).join('')}</tr></table>
- <h3>Key ratios</h3>
- <table><tr><th>Ratio</th><th>Latest actual (${c.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
+ const factorTable=`<h3>Assumption evidence and company factors</h3>
+ <p class="small">Each assumption is derived from this company's own filing history. Beta is labelled as a proxy where no market beta is connected. Multiples start from this stock's own current multiple with a quality haircut, not a sector generic and not a peer median.</p>
+ <table><tr><th>Assumption</th><th>Value used</th><th>Evidence</th><th>Company factors</th></tr>
+ ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${esc(a.evidence||NA)} Confidence: ${esc(a.confidence||NA)}.</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')||NA}</td></tr>`).join('')}</table>`;
+ const histTable=`<table><tr><th>${unit}</th>${c.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(c.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ ${[['Revenue',c.revenue,'revenue'],['EBIT',c.ebit,'ebit'],['Net income',c.netIncome,'netIncome'],['Depreciation and amortisation',c.da,'da'],['Capex',c.capex,'capex'],['Operating cash flow',c.cfo,'cfo']].map(([label,arr,key])=>`<tr><td>${label}</td>${c.years.map((_,i)=>`<td>${arr?.[i]==null?NA:fmt(arr[i],0)}${c.derived?.[key]?.[i]?' †':''}</td>`).join('')}</tr>`).join('')}
+ <tr><td>EPS, ${esc(c.currency||'USD')}</td>${c.years.map((_,i)=>`<td>${c.eps?.[i]==null?NA:fmt(c.eps[i])}</td>`).join('')}</tr></table>`;
+ const forecastTable=`<table><tr><th>Forecast, ${unit}</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
+ ${[['Revenue','revenue'],['EBIT','ebit'],['Net income','netIncome'],['Free cash flow to firm','fcff'],['Free cash flow to equity','fcfe']].map(([label,key])=>`<tr><td>${label}</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r[key],0)}</td>`).join('')}</tr>`).join('')}
+ <tr><td>EPS, ${esc(c.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${c.shares?fmt(r.netIncome/c.shares):NA}</td>`).join('')}</tr></table>`;
+ const ratioTable=`<table><tr><th>Ratio</th><th>Latest actual (${c.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
  <tr><td>Revenue growth</td><td>${pct(c.revenue.at(-1)/c.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/c.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
  <tr><td>EBIT margin</td><td>${pct(latestMargin)}</td><td>${pct(v.rows[0].ebit/v.rows[0].revenue)}</td><td>${pct(v.rows[2].ebit/v.rows[2].revenue)}</td><td>${pct(v.rows[4].ebit/v.rows[4].revenue)}</td></tr>
  <tr><td>Net margin</td><td>${pct(c.netIncome.at(-1)/c.revenue.at(-1))}</td><td>${pct(v.rows[0].netIncome/v.rows[0].revenue)}</td><td>${pct(v.rows[2].netIncome/v.rows[2].revenue)}</td><td>${pct(v.rows[4].netIncome/v.rows[4].revenue)}</td></tr>
- <tr><td>P/E at current price</td><td>${c.eps?.at(-1)>0?fmt(c.price/c.eps.at(-1),1):c.eps?.at(-1)<0?'neg. EPS':'n/a'}</td><td>${c.shares?fmt(c.price/(v.rows[0].netIncome/c.shares),1):'n/a'}</td><td>${c.shares?fmt(c.price/(v.rows[2].netIncome/c.shares),1):'n/a'}</td><td>${c.shares?fmt(c.price/(v.rows[4].netIncome/c.shares),1):'n/a'}</td></tr>
- <tr><td>FCF yield</td><td>${c.cfo?.at(-1)!=null&&c.capex?.at(-1)!=null&&c.shares&&c.price?fmt((c.cfo.at(-1)-c.capex.at(-1))/c.shares/c.price*100,1)+'%':'n/a'}</td><td>${c.shares&&c.price?fmt(v.rows[0].fcfe/c.shares/c.price*100,1)+'%':'n/a'}</td><td>${c.shares&&c.price?fmt(v.rows[2].fcfe/c.shares/c.price*100,1)+'%':'n/a'}</td><td>${c.shares&&c.price?fmt(v.rows[4].fcfe/c.shares/c.price*100,1)+'%':'n/a'}</td></tr>
- <tr><td>ROE</td><td>${pct(c.roe)}</td><td colspan="3">See assumptions, equity rolls with retained earnings in full model</td></tr>
- <tr><td>Net debt, ${unit}</td><td>${fmt(c.netDebt,0)}</td><td colspan="3">Backend sourced, cash and debt in appendix sources</td></tr></table>`;
-
+ <tr><td>P/E at current price</td><td>${c.eps?.at(-1)>0?fmt(c.price/c.eps.at(-1),1):c.eps?.at(-1)<0?'neg. EPS':NA}</td>${[0,2,4].map(i=>`<td>${c.shares&&v.rows[i].netIncome>0?fmt(c.price/(v.rows[i].netIncome/c.shares),1):NA}</td>`).join('')}</tr>
+ <tr><td>FCF yield</td><td>${c.cfo?.at(-1)!=null&&c.capex?.at(-1)!=null&&c.shares&&c.price?pct((c.cfo.at(-1)-c.capex.at(-1))/c.shares/c.price):NA}</td>${[0,2,4].map(i=>`<td>${c.shares&&c.price?pct(v.rows[i].fcfe/c.shares/c.price):NA}</td>`).join('')}</tr>
+ <tr><td>ROE</td><td>${pct(c.roe)}</td><td colspan="3">Equity roll-forward in full model, not restated here</td></tr>
+ <tr><td>Net debt, ${unit}</td><td>${fmt(c.netDebt,0)}</td><td colspan="3">Backend sourced, see appendix sources</td></tr></table>`;
  const valuationTable=`<table><tr><th>Model</th><th>Value a share, ${esc(c.currency||'USD')}</th><th>Weight</th></tr>
- ${sel.map(s=>`<tr><td>${esc(modelName(s.id))}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}</table>
- <p>Terminal value is ${pct(v.tvShare)} of enterprise value. <b>Timeframe basis (${horizon} year):</b> ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)} Bear and bull cases use growth ${pct(prepared.scenarioDeltas.growthDelta)} and margin ${pct(prepared.scenarioDeltas.marginDelta)} either side of base, a band that widens with the horizon.</p>`;
-
- const sources=`<p>${c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+esc(c.annualReport.basis)+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form.'}${c.dataQuality?.predecessor?' '+esc(c.dataQuality.predecessor.note):''}${c.dataQuality?.derived?.length?' Figures marked † are derived from reported filing components: '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${c.dataQuality?.missing?.length?' Not reported or calculable from source data: '+esc(c.dataQuality.missing.join(', '))+'.':''} ${(c.filings||[]).slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(c.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected.</p>`;
+ ${sel.map(s=>`<tr><td>${esc(modelName(s.id))}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}
+ <tr><td>Blended model value today</td><td>${fmt(v.pv)}</td><td>100%</td></tr></table>
+ <p>DCF bridge: enterprise value ${fmt(v.ev,0)} ${unit}, less net debt ${fmt(c.netDebt,0)} ${unit}${c.minorities?', less minorities '+fmt(c.minorities,0)+' '+unit:''}, over diluted shares ${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}. WACC ${pct(vals.wacc)}, cost of equity ${pct(vals.costEquity)}, terminal growth ${pct(vals.terminalGrowth)}. Terminal value is ${pct(v.tvShare)} of enterprise value. Timeframe basis (${horizon} year): ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)}</p>`;
+ const sensitivity=(()=>{const gs=[-0.02,-0.01,0,0.01,0.02],ms=[-0.02,-0.01,0,0.01,0.02];
+  return`<table><tr><th>EBIT margin \\ Growth</th>${gs.map(g=>`<th>${pct(vals.growth+g)}</th>`).join('')}</tr>
+  ${ms.map(dm=>`<tr><td>${pct(vals.ebitMargin+dm)}</td>${gs.map(dg=>{try{return`<td>${money(valueCompany(c,{...vals,ebitMargin:vals.ebitMargin+dm,growth:vals.growth+dg},sel,horizon).target)}</td>`;}catch(e){return`<td>${NA}</td>`;}}).join('')}</tr>`).join('')}</table>
+  <p class="small">${horizon}-year value sensitivity, WACC held at ${pct(vals.wacc)}. Mechanical sensitivity, not a probability range.</p>`;})();
+ const scenarioTable=`<table><tr><th>Scenario, ${horizon} year</th><th>Value a share</th><th>Probability</th><th>Return from price</th><th>Assumptions</th></tr>
+ ${sc.rows.map(r=>`<tr><td>${r.name}</td><td>${money(r.value)}</td><td>${pct(r.probability)}</td><td>${pct(r.value/c.price-1)}</td><td>${r.name==='Base'?'Growth '+pct(vals.growth)+', EBIT margin '+pct(vals.ebitMargin):'Growth and margin '+(r.name==='Bear'?'below':'above')+' base by '+pct(prepared.scenarioDeltas.growthDelta)+' and '+pct(prepared.scenarioDeltas.marginDelta)}</td></tr>`).join('')}
+ <tr><td>Probability-weighted value</td><td>${money(sc.weightedValue)}</td><td>100%</td><td>${pct(sc.expectedReturn)} total, ${pct(sc.annualisedExpected)} a year</td><td>Probabilities are editable assumptions and total 100%</td></tr></table>
+ <p>Upside to bull ${pct(sc.upside)}, downside to bear ${pct(sc.downside)}, upside/downside ${isFinite(sc.upsideDownside)?fmt(sc.upsideDownside,1)+' to 1':'not meaningful, bear value is above price'}.</p>`;
+ const consensusNote=c.consensus?`Consensus is connected in the fact pack.`:`Consensus: ${NA}. No licensed consensus feed is connected, so no consensus estimate, gap or peer comparison is shown and none should be inferred.`;
+ const sources=`<p>${c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+esc(c.annualReport.basis)+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form.'}${c.dataQuality?.predecessor?' '+esc(c.dataQuality.predecessor.note):''}${c.dataQuality?.derived?.length?' Figures marked † are derived or estimated from reported components: '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${c.dataQuality?.missing?.length?' Stale or missing, flagged visibly: '+esc(c.dataQuality.missing.join(', '))+'.':''} ${(c.filings||[]).slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(c.priceSource)}. Every number traces to a source or formula above. Arithmetic is deterministic code, commentary does not calculate figures. ${consensusNote}</p>`;
 
  if(!buy){
-  return`<article id="generatedReport" class="report" contenteditable="true">
+  const headline=prepared.rating.startsWith('Buy')?'Growth and margin delivery support upside to target'
+   :prepared.rating.startsWith('Sell')?'Price already assumes more than our estimates deliver'
+   :'Fairly valued on our estimates, delivery decides the next move';
+  return`<article id="generatedReport" class="report sell-report" contenteditable="true">
  <p class="small">ResearchDesk | Sell-side equity research report | For external clients | DRAFT until analyst sign-off | ${when}</p>
  <h1>${esc(c.name)} (${c.ticker})</h1>
+ <h2 class="headline">${headline}</h2>
  <div class="cover"><div>Rating<b>${esc(prepared.rating)}</b></div><div>Price<b>${money(c.price)}</b></div>
- <div>12-month target price<b>${money(v.target12)}</b></div><div>${horizon}-year target<b>${money(v.target)}</b>${pct(v.totalReturn)} total, ${pct(v.annualised)} a year</div></div>
+ <div>12-month target<b>${money(v.target12)}</b>${pct(v.ret12)} implied return</div><div>Market cap<b>${mktCap==null?NA:fmt(mktCap,0)+' '+unit}</b></div></div>
  ${sanity}
- <h2>Recommendation and key points</h2>
- <p>We rate ${esc(c.name)} <b>${esc(prepared.rating)}</b> with a 12-month target price of ${money(v.target12)} against a price of ${money(c.price)}, an implied 12-month return of ${pct(v.ret12)}. The rating is set only on that 12-month return: Buy above 15%, Hold from -5% to 15%, Sell below -5%. The ${horizon}-year target of ${money(v.target)} is the same model value rolled forward and is shown for horizon context, it does not set the rating.</p>
+ <h2>Front page: key estimates and thesis in brief</h2>
  <ul>
  <li>Revenue ${fmt(c.revenue.at(-1),0)} ${unit} in ${c.years.at(-1)}, EBIT margin ${pct(latestMargin)}, ROE ${pct(c.roe)}.</li>
  <li>Our estimates assume revenue growth of ${pct(vals.growth)} and EBIT margin of ${pct(vals.ebitMargin)}, against growth of ${pct(v.impliedGrowth)} implied by the current price.</li>
- <li>Bear case ${money(bear.target)}, base ${money(v.target)}, bull case ${money(bull.target)} at the ${horizon} year horizon. Clients should read the bear case as the downside if growth and margin both miss by the scenario deltas shown in valuation.</li></ul>
- <h2>1. Investment thesis</h2>
- <p>The model value of ${money(v.pv)} a share today rolls to a ${horizon} year target of ${money(v.target)}, against a price of ${money(c.price)}. The gap is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. For clients, the question is whether delivery tracks our estimates or the lower path the price implies. Estimate revisions, not multiple expansion alone, are what would move the rating from here.</p>
- <h2>2. Catalysts and calendar</h2>
- <p>Next filing and any guidance change, margin delivery against the assumption range, capex intensity returning toward depreciation, free cash flow conversion, and capital return or leverage change. A filing that confirms growth and margin at or above our estimates supports the target price. A guidance cut, margin miss or capex step-up without revenue payoff would force estimate cuts and a rating review. No catalyst dates are shown because no licensed corporate calendar is connected, the analyst must add confirmed dates before distribution.</p>
- <h2>3. Valuation and target price</h2>
+ <li>Bear case ${money(bear.target)}, base ${money(v.target)}, bull case ${money(bull.target)} at the ${horizon} year horizon, probability-weighted ${money(sc.weightedValue)}.</li></ul>
+ <p>Key risk: delivery below the growth or margin path in our estimates. Price chart against index: ${NA}, no licensed price history or index feed is connected. Key estimates: revenue +1E ${fmt(v.rows[0].revenue,0)} ${unit}, EBIT +1E ${fmt(v.rows[0].ebit,0)} ${unit}, EPS +1E ${c.shares?money(v.rows[0].netIncome/c.shares):NA}. Rating rule: Buy if expected 12-month total return is above 15%, Sell if below 0%, otherwise Hold. The ${horizon}-year target is horizon context and does not set the rating.</p>
+ ${compliance}
+ <section class="report-section"><h2>1. Investment thesis</h2>
+ <table><tr><th>Argument</th><th>Claim</th><th>Evidence in fact pack</th><th>Financial impact</th></tr>
+ <tr><td>Growth path</td><td>Revenue growth of ${pct(vals.growth)} near term, fading to terminal growth of ${pct(vals.terminalGrowth)}.</td><td>Latest revenue ${fmt(c.revenue.at(-1),0)} ${unit}; price implies growth of ${pct(v.impliedGrowth)}.</td><td>Forecast revenue +1E ${fmt(v.rows[0].revenue,0)} ${unit}, +5E ${fmt(v.rows[4].revenue,0)} ${unit}.</td></tr>
+ <tr><td>Margin path</td><td>EBIT margin of ${pct(vals.ebitMargin)}.</td><td>Latest actual EBIT margin ${pct(latestMargin)} in ${c.years.at(-1)}.</td><td>Forecast EBIT +1E ${fmt(v.rows[0].ebit,0)} ${unit}.</td></tr>
+ <tr><td>Cash conversion</td><td>Capex intensity moves toward depreciation over five years.</td><td>Capex ${pct(vals.capexPct)} of revenue against depreciation ${pct(vals.daPct)} in assumptions.</td><td>FCFF +1E ${fmt(v.rows[0].fcff,0)} ${unit}, +5E ${fmt(v.rows[4].fcff,0)} ${unit}.</td></tr>
+ <tr><td>Valuation gap</td><td>Model value ${money(v.pv)} a share today against price ${money(c.price)}.</td><td>Models and weights in section 7, assumption evidence in appendix.</td><td>12-month target ${money(v.target12)}, implied return ${pct(v.ret12)}.</td></tr></table>
+ <p>For clients, the question is whether delivery tracks our estimates or the path the price implies. Estimate revisions, not multiple expansion alone, are what would move the rating from here. Catalysts: next filing and any guidance change, margin delivery against the assumption range, capex intensity returning toward depreciation, free cash flow conversion, and capital return or leverage change. Catalyst dates: ${NA}, no licensed corporate calendar is connected. The analyst must add confirmed dates before distribution.</p></section>
+ <section class="report-section"><h2>2. Company overview</h2>
+ <p>${esc(c.name)} (${c.ticker}) is listed${c.market==='IN'?' in India':' in the US'}${c.sector?' in '+esc(c.sector):''}. Revenue model, history, segments, geography, management and major shareholders: ${NA} in the connected fact pack. This tool does not invent company description from the ticker. The analyst must complete this section from the annual report business section before distribution, and every added fact needs a source and date.</p>
+ <p>What the fact pack does establish: latest revenue ${fmt(c.revenue.at(-1),0)} ${unit}, net income ${fmt(c.netIncome.at(-1),0)} ${unit}, diluted shares ${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}, net debt ${fmt(c.netDebt,0)} ${unit}, market cap ${mktCap==null?NA:fmt(mktCap,0)+' '+unit} at the current price.</p></section>
+ <section class="report-section"><h2>3. Industry and competition</h2>
+ <p>Market size, industry growth, competitive structure, market share and regulation: ${NA}. No licensed industry or peer feed is connected. Peer multiples are therefore not presented as comparables. Valuation multiples in this report start from this stock's own current multiple with a quality haircut, labelled in assumption evidence. The analyst must add sourced industry and peer analysis before this section can support a published rating.</p></section>
+ <section class="report-section"><h2>4. Financial analysis</h2>
+ <p>History below is filing-sourced or derived and labelled. Growth, margins, returns, cash flow and leverage should be read together: a high margin with weak cash conversion or rising net debt is not the same quality of earnings as cash-backed profit.</p>
+ ${histTable}${ratioTable}
+ <p>Latest actual year is ${c.years.at(-1)}. ROE is ${pct(c.roe)}. Net debt is ${fmt(c.netDebt,0)} ${unit}. Operating cash flow and capex history are in the table where reported or calculable, otherwise ${NA} and flagged in the appendix.</p></section>
+ <section class="report-section"><h2>5. Forecasts</h2>
+ <p>Forecasts are model estimates from stated assumptions, not company guidance and not consensus. Revenue is built from the growth driver because segment or driver splits are ${NA} in the fact pack. Every assumption is stated in the appendix evidence table.</p>
+ ${forecastTable}
+ <p>Assumptions: growth ${pct(vals.growth)} fading to ${pct(vals.terminalGrowth)}, EBIT margin ${pct(vals.ebitMargin)}, tax ${pct(vals.taxRate)}, capex ${pct(vals.capexPct)} of revenue moving toward depreciation ${pct(vals.daPct)}, working capital intensity ${pct(vals.wcPct)}. ${consensusNote}</p></section>
+ <section class="report-section"><h2>6. Valuation</h2>
  ${valuationTable}
- <p>Target price derivation: blended model value ${money(v.pv)} a share today, rolled at the cost of equity of ${pct(vals.costEquity)} to ${money(v.target12)} at 12 months and ${money(v.target)} at ${horizon} years. Valuation uses ${sel.map(s=>modelName(s.id)+' '+s.weight+'%').join(', ')} at the weights applied by the analyst. Multiples start from this stock's own current multiple with a quality haircut, labelled in the assumption evidence, they are not presented as a peer median because no licensed peer feed is connected.</p>
- ${reconciliationHtml}
+ <p>Target derivation: blended model value ${money(v.pv)} a share today, rolled at cost of equity ${pct(vals.costEquity)} to ${money(v.target12)} at 12 months and ${money(v.target)} at ${horizon} years. Model weighting is exactly as applied by the analyst. Banks, insurers, REITs and loss-making firms must use suitable models instead of a standard DCF by default; the recommended set for this company is shown in the model selector and the applied weights are above.</p>
+ <h3>Scenarios</h3>${scenarioTable}
+ <h3>Sensitivity</h3>${sensitivity}
+ ${reconciliationHtml}</section>
+ <section class="report-section"><h2>7. Risks to our rating and target price</h2>
+ <p>Upside risk: growth or margin delivery above our estimates, capex falling faster toward depreciation, or a lower discount rate would raise fair value and could move the 12-month return into the next rating band. Downside risk: growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, leverage shock or filing restatement would cut estimates and the target price. Rating review trigger: revenue growth or EBIT margin outside the historical range in assumption evidence for two filings, or net debt rising while free cash flow falls.</p></section>
+ <section class="report-section"><h2>8. ESG and governance</h2>
+ <p>Material ESG and governance issues: ${NA} in the connected fact pack. No ESG score is generated. The analyst must review the annual report governance, related-party, auditor and sustainability disclosures and record only material issues with sources before distribution.</p></section>
+ <section class="report-section"><h2>Appendix: statements, ratios, sources and disclosures</h2>
+ <h3>Income statement and cash flow history, ${unit}</h3>${histTable}
+ <h3>Balance sheet items in fact pack</h3>
+ <table><tr><th>Item</th><th>Latest</th></tr>
+ <tr><td>Net debt</td><td>${fmt(c.netDebt,0)} ${unit}</td></tr>
+ <tr><td>Equity</td><td>${c.equity==null?NA:fmt(c.equity,0)+' '+unit}</td></tr>
+ <tr><td>Minorities</td><td>${c.minorities==null?NA:fmt(c.minorities,0)+' '+unit}</td></tr>
+ <tr><td>Diluted shares</td><td>${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}</td></tr></table>
+ <p>Full balance sheet and cash flow statement lines beyond the fact pack: ${NA}. Open the filing links below for the complete statements.</p>
+ <h3>Ratios</h3>${ratioTable}
  ${factorTable}
- <h2>4. Estimates and financial summary</h2>
- <p>These are our published estimates for clients. They are model estimates from the assumptions above, not company guidance and not consensus. No licensed consensus feed is connected, so no consensus comparison is shown and none should be inferred. We would revise estimates on filing evidence for growth, margin, capex or tax moving outside the assumption ranges.</p>
- ${estimates}
- <h2>5. Risks to our rating and target price</h2>
- <p>Upside risk to the rating: growth or margin delivery above our estimates, capex falling faster toward depreciation, or a lower discount rate would raise fair value and could move the 12-month return into the next rating band. Downside risk: growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, leverage shock or filing restatement would cut estimates and the target price. Break trigger for a rating review: revenue growth or EBIT margin outside the historical range shown in assumptions for two filings, or net debt rising while free cash flow falls.</p>
- <h2>Appendix: sources, method and disclosures</h2>
- ${sources}
+ <h3>Sources and method</h3>${sources}
  <h3>Rating definitions</h3>
- <p>Buy: expected 12-month total return above 15%. Hold: expected 12-month total return from -5% to 15%. Sell: expected 12-month total return below -5%. Ratings are set on the 12-month target price only. The firm must insert its current rating distribution before this report is distributed, distribution percentages are not generated by this tool.</p>
+ <p>Buy: expected 12-month total return above 15%. Hold: expected 12-month total return from 0% to 15%. Sell: expected 12-month total return below 0%. Ratings are set on the 12-month target only. The firm must insert its current rating distribution before distribution; distribution percentages are not generated by this tool.</p>
  <h3>Analyst certification and conflicts</h3>
- <p>DRAFT. Before distribution the named analyst must certify that the views expressed are their own and not influenced by any issuer, and the firm must complete its conflicts disclosure: analyst and firm holdings in this security, investment banking or corporate access relationships with the issuer, market making, and any other material interest. None of those facts are known to this tool and none are asserted here. Distribution may be restricted in some jurisdictions. This report is for external clients of the firm, is not investment advice to any individual reader, and past filing data does not guarantee future results.</p>
+ <p>DRAFT. Before distribution the named analyst must certify that the views expressed are their own and not influenced by any issuer, and the firm must complete conflicts disclosure: analyst and firm holdings, investment banking or corporate access relationships, market making, and any other material interest. None of those facts are known to this tool and none are asserted here. Distribution may be restricted in some jurisdictions. For external clients, not investment advice to any individual reader.</p>
+ ${compliance}</section>
  </article>`;
  }
 
- // Buy-side internal memo.
+ // Buy-side memo: decision first, blunt, only what changes the decision.
  const sizeRows=[0.0025,0.005,0.01].map(risk=>{
-  const maxPos=downsideToday<0?risk/Math.abs(downsideToday):null;
-  return`<tr><td>${pct(risk)} of NAV</td><td>${maxPos==null?'n/a, bear fair value is above price':pct(maxPos)+' of NAV'}</td><td>${maxPos==null?'n/a':money(c.price)+' entry, bear fair value '+money(bear.pv)}</td></tr>`;}).join('');
- return`<article id="generatedReport" class="report" contenteditable="true">
+  const maxPos=dec.bearDownsideToday<0?risk/Math.abs(dec.bearDownsideToday):null;
+  return`<tr><td>${pct(risk)} of NAV</td><td>${maxPos==null?NA+', bear fair value is above price':pct(Math.min(maxPos,sc.config.maxPositionNav))+' of NAV'}</td></tr>`;}).join('');
+ return`<article id="generatedReport" class="report buy-report" contenteditable="true">
  <p class="small">ResearchDesk | Buy-side investment committee memo | Internal use only, not for external distribution | No published rating | DRAFT until analyst sign-off | ${when}</p>
  <h1>${esc(c.name)} (${c.ticker})</h1>
- <div class="cover"><div>Internal stance<b>${esc(stance.stance)}</b></div><div>Price<b>${money(c.price)}</b></div>
- <div>Fair value today<b>${money(v.pv)}</b></div><div>Expected return, ${horizon} year<b>${pct(v.totalReturn)}</b>${pct(v.annualised)} a year, downside to bear fair value ${pct(downsideToday)}</div></div>
+ <h2 class="headline">Decision: ${esc(dec.call)} | ${esc(dec.conviction)} conviction | Indicative size ${pct(dec.indicativeSizeNav)} of NAV | ${horizon} year horizon</h2>
+ <div class="cover"><div>Call<b>${esc(dec.call)}</b></div><div>Price / entry<b>${money(c.price)}</b></div>
+ <div>Probability-weighted value<b>${money(sc.weightedValue)}</b>${pct(sc.annualisedExpected)} a year expected</div>
+ <div>Exit levels bear / base / bull<b>${money(bear.target)} / ${money(v.target)} / ${money(bull.target)}</b></div></div>
  ${sanity}
- <h2>Decision asked of the investment committee</h2>
- <p>${esc(stance.reason)} The decision asked is whether to ${stance.stance.startsWith('Candidate')?'approve initiating or adding, at a size set by the bear case below':stance.stance.startsWith('Avoid')?'avoid new capital here and trim any existing holding into strength':'keep this on watch with no or only starter capital until entry price or evidence improves'}. This memo publishes no rating for clients. It exists to decide how much of our own capital, if any, this idea deserves.</p>
- <h2>1. Variant view: what is priced in, what we think</h2>
- <p>The current price of ${money(c.price)} implies revenue growth of about ${pct(v.impliedGrowth)} on our discount rate. Our internal view assumes growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, giving fair value of ${money(v.pv)} a share today and an expected ${horizon} year value of ${money(v.target)}. The variant view is that gap between implied and assumed growth and margin. The position only works if our side of that gap is right. Evidence that would prove the variant view: filing growth and margin tracking at or above our assumptions while capex intensity falls toward depreciation. Evidence that would kill it is listed under break triggers, and it should be acted on without waiting for a sell-side downgrade.</p>
+ <p><b>We decide ${esc(dec.call)}.</b> ${esc(dec.reason)} Position size is indicative only because portfolio, liquidity and mandate data are ${NA} in the fact pack. ${dec.callDifference?esc(dec.callDifference):'Sell-side rating and buy-side call are consistent on current inputs, but they answer different questions.'} No published rating is made in this memo.</p>
+ ${compliance}
+ <h2>1. Thesis: what must be true</h2>
  <ul>
- <li>Latest actuals: revenue ${fmt(c.revenue.at(-1),0)} ${unit} in ${c.years.at(-1)}, EBIT margin ${pct(latestMargin)}, ROE ${pct(c.roe)}, net debt ${fmt(c.netDebt,0)} ${unit}.</li>
- <li>Our edge, if any, is estimate accuracy against the implied path, not access to a published rating. If we cannot explain why the market implied path is wrong, we have no variant view and should not own it.</li></ul>
- <h2>2. Scenarios and asymmetry</h2>
- <table><tr><th>Scenario, ${horizon} year</th><th>Value a share</th><th>Return from price</th></tr>
- <tr><td>Bear</td><td>${money(bear.target)}</td><td>${pct(downside)}</td></tr>
- <tr><td>Base</td><td>${money(v.target)}</td><td>${pct(v.totalReturn)}</td></tr>
- <tr><td>Bull</td><td>${money(bull.target)}</td><td>${pct(upside)}</td></tr></table>
- <p>Upside to bull is ${pct(upside)} against downside to bear of ${pct(downside)}${asymmetry==null?'':`, an asymmetry ratio of ${fmt(asymmetry,1)} to 1`}. Scenarios move growth by ${pct(prepared.scenarioDeltas.growthDelta)} and margin by ${pct(prepared.scenarioDeltas.marginDelta)} either side of base. They are mechanical sensitivities, not probabilities, and no probability weighting is asserted. Judge the idea on whether the asymmetry compensates for the chance our variant view is simply wrong.</p>
- <h2>3. Valuation, internal fair value</h2>
- ${valuationTable}
- <p>Internal fair value uses ${sel.map(s=>modelName(s.id)+' '+s.weight+'%').join(', ')}. This is a capital allocation input, not a published client number. If fair value moves because our assumptions move, the stance and sizing must be re-approved, not quietly carried.</p>
- ${reconciliationHtml}
- ${factorTable}
- <h2>4. Position sizing and portfolio fit</h2>
- <p>Size from the loss we can tolerate if the bear case happens, not from conviction language. Maximum position equals the NAV risk budget divided by downside to bear-case fair value today of ${pct(Math.abs(downsideToday))} (bear fair value ${money(bear.pv)} against price ${money(c.price)}; the ${horizon} year bear value ${money(bear.target)} is rolled forward and must not be used for sizing):</p>
- <table><tr><th>Risk budget if bear case hits</th><th>Maximum position</th><th>Basis</th></tr>${sizeRows}</table>
- <p>These are ceilings before liquidity, existing exposure, factor and sector concentration, and mandate limits, none of which this tool can see. The portfolio manager must check average daily volume, current holdings with the same growth and margin drivers, and correlation in a drawdown before dealing. If the position cannot be exited inside the mandate liquidity limit at bear-case prices, size down regardless of the table.</p>
- <h2>5. Entry, add, trim and exit triggers</h2>
- <ul>
- <li>Entry: only at or below a price where annualised expected return still clears the hurdle after costs. At ${money(c.price)} expected return is ${pct(v.annualised)} a year over ${horizon} years.</li>
- <li>Add: filing evidence that growth or margin is tracking above our assumptions, or a price fall toward bear value ${money(bear.target)} with fundamentals intact, re-approved at the new size.</li>
- <li>Trim: price approaching bull value ${money(bull.target)} without estimate upgrades, or position drift above the sizing ceiling.</li>
- <li>Exit: any kill criterion below, or the variant view gap closing because price reached fair value with no new evidence.</li></ul>
- <h2>6. Monitoring dashboard and break triggers</h2>
- <table><tr><th>Metric to monitor each filing</th><th>Our assumption</th><th>Break trigger</th></tr>
- <tr><td>Revenue growth</td><td>${pct(vals.growth)}</td><td>Outside historical range, or below implied growth ${pct(v.impliedGrowth)} with no offsetting margin, for two filings</td></tr>
+ <li>Growth near ${pct(vals.growth)} near term must be delivered. Latest revenue is ${fmt(c.revenue.at(-1),0)} ${unit}.</li>
+ <li>EBIT margin near ${pct(vals.ebitMargin)} must hold. Latest actual margin is ${pct(latestMargin)}.</li>
+ <li>Capex intensity must move toward depreciation so profit converts to cash. Capex assumption ${pct(vals.capexPct)} of revenue, depreciation ${pct(vals.daPct)}.</li></ul>
+ <p>If those three are not true, we do not have a thesis, we have a hope. Size and exit rules below assume we act when evidence breaks them.</p>
+ <h2>2. Variant perception</h2>
+ <p>Our estimate: growth ${pct(vals.growth)}, EBIT margin ${pct(vals.ebitMargin)}, fair value today ${money(v.pv)} a share. Consensus: ${NA}. ${consensusNote} We therefore cannot claim a measured consensus gap or an informational edge. The only variant we can state from the fact pack is against market-implied expectations in section 3. If we do not differ meaningfully from what the price implies, the correct call is Pass.</p>
+ <h2>3. Market-implied expectations: reverse DCF</h2>
+ <p>At price ${money(c.price)}, reverse DCF implied revenue growth is ${pct(v.impliedGrowth)} on WACC ${pct(vals.wacc)} and our margin path. Our assumed growth is ${pct(vals.growth)}. The gap is ${pct(vals.growth-v.impliedGrowth)}. That gap is the bet. Evidence for us: filing growth and margin at or above assumptions while capex falls toward depreciation. Evidence against us: growth tracking the implied path or below, margin outside its historical range, or net debt rising while free cash flow falls.</p>
+ <h2>4. Business in brief</h2>
+ <p>${esc(c.name)}${c.sector?', '+esc(c.sector)+',':''} latest revenue ${fmt(c.revenue.at(-1),0)} ${unit}, EBIT margin ${pct(latestMargin)}, ROE ${pct(c.roe)}, net debt ${fmt(c.netDebt,0)} ${unit}, market cap ${mktCap==null?NA:fmt(mktCap,0)+' '+unit}. Segments, geography, management and shareholders: ${NA} in the fact pack. We do not describe the company at length here. Only economics that move value matter for this decision, and they are in key drivers.</p>
+ <h2>5. Key drivers</h2>
+ <table><tr><th>Driver</th><th>Our view</th><th>Consensus</th><th>Why it moves value</th></tr>
+ <tr><td>Revenue growth</td><td>${pct(vals.growth)}</td><td>${NA}</td><td>Compounds forecast revenue and terminal value</td></tr>
+ <tr><td>EBIT margin</td><td>${pct(vals.ebitMargin)}</td><td>${NA}</td><td>Directly sets NOPAT and FCFF</td></tr>
+ <tr><td>Capex / revenue</td><td>${pct(vals.capexPct)}</td><td>${NA}</td><td>Sets cash conversion against depreciation ${pct(vals.daPct)}</td></tr>
+ <tr><td>WACC</td><td>${pct(vals.wacc)}</td><td>${NA}</td><td>Discounts every forecast year and terminal value</td></tr>
+ <tr><td>Terminal growth</td><td>${pct(vals.terminalGrowth)}</td><td>${NA}</td><td>Terminal value is ${pct(v.tvShare)} of enterprise value</td></tr></table>
+ <h2>6. Scenarios</h2>
+ ${scenarioTable}
+ <p>Probabilities are editable assumptions in ResearchDesk and must total 100%. Decision rule: Long only if probability-weighted annualised return is above the ${pct(sc.config.hurdleAnnual)} hurdle and upside/downside is at least ${sc.config.minUpsideDownside} to 1. Short only on clearly negative expected return, with borrow cost and squeeze risk checked before dealing. Otherwise Pass.</p>
+ <p>Valuation models: ${sel.map(s=>modelName(s.id)+' '+s.weight+'%').join(', ')}. Blended fair value today ${money(v.pv)}.</p>
+ <h2>7. Catalysts</h2>
+ <p>Next filing, guidance change, margin delivery, capex intensity, capital return or leverage change. Expected dates and expected effect: ${NA}, no licensed corporate calendar is connected. Do not trade a catalyst date that is not confirmed. Review this memo at every filing.</p>
+ <h2>8. Pre-mortem and bear case</h2>
+ <p>Assume we lost money. The likely story: growth tracked the market-implied ${pct(v.impliedGrowth)} or lower, margin compressed below ${pct(vals.ebitMargin)}, capex stayed above depreciation, and the discount rate rose. Bear value is ${money(bear.target)} at the horizon, downside ${pct(sc.downside)} from price, and bear fair value today implies downside of ${pct(dec.bearDownsideToday)}. Strongest opposing argument: the market price already knows the growth path better than our model, consensus is ${NA} so we cannot prove we differ, and terminal value is ${pct(v.tvShare)} of enterprise value, so small assumption errors move value a lot. That argument wins unless filing evidence proves our drivers.</p>
+ <h2>9. Position and portfolio fit</h2>
+ <p>Indicative size ${pct(dec.indicativeSizeNav)} of NAV for a ${esc(dec.call)} call at ${esc(dec.conviction.toLowerCase())} conviction. Size logic: risk budget divided by bear downside today, capped at ${pct(sc.config.maxPositionNav)} of NAV for longs. Without portfolio data this is indicative only.</p>
+ <table><tr><th>Risk budget if bear case hits</th><th>Maximum position</th></tr>${sizeRows}</table>
+ <p>Liquidity, correlation, factor exposure, existing holdings and hedge: ${NA} in the fact pack. The portfolio manager must check average daily volume, same-driver holdings, drawdown correlation and mandate limits before dealing. For a Short call, borrow availability, borrow cost and squeeze risk must also be checked. If exit inside the liquidity limit at bear prices is not possible, size down or Pass.</p>
+ <h2>10. Kill criteria and monitoring</h2>
+ <table><tr><th>Metric each filing</th><th>Our assumption</th><th>Kill / exit trigger</th></tr>
+ <tr><td>Revenue growth</td><td>${pct(vals.growth)}</td><td>Below implied growth ${pct(v.impliedGrowth)} with no margin offset, or outside historical range for two filings</td></tr>
  <tr><td>EBIT margin</td><td>${pct(vals.ebitMargin)}</td><td>Outside historical range for two filings</td></tr>
- <tr><td>Capex / revenue vs depreciation / revenue</td><td>${pct(vals.capexPct)} vs ${pct(vals.daPct)}</td><td>Capex staying above depreciation while FCF conversion falls</td></tr>
- <tr><td>Net debt, ${unit}</td><td>${fmt(c.netDebt,0)} latest actual</td><td>Net debt rising while free cash flow falls</td></tr>
- <tr><td>Discount rate</td><td>WACC ${pct(vals.wacc)}</td><td>Rate or leverage shock that lifts WACC outside its evidence range</td></tr></table>
- <p>Review this memo at every filing and on any guidance change. Kill criteria: growth or margin outside the historical range for two filings, filing restatement, leverage shock, or evidence that the market implied path was right and our variant view was wrong. On a kill criterion the default action is exit or trim first and debate afterwards.</p>
- <h2>7. Internal estimates and financial summary</h2>
- <p>Internal forecasts for sizing and monitoring. They are model estimates from the assumptions above, not company guidance and not consensus. No licensed consensus feed is connected. What matters internally is forecast error against these numbers each filing, because that error is the variant view being tested.</p>
- ${estimates}
- <h2>8. Risks we own</h2>
- <p>We own the downside in full: growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, concentration with existing holdings, illiquidity in a drawdown, and filing restatements. There is no client to distribute this risk to and no rating to hide behind. If the bear case loss at the approved size would force selling elsewhere, the size is wrong.</p>
- <h2>9. Conclusion for the investment committee</h2>
- <p>Internal stance is ${esc(stance.stance.toLowerCase())}. Expected return is ${pct(v.totalReturn)} over ${horizon} years, ${pct(v.annualised)} a year, against downside to bear fair value today of ${pct(downsideToday)} and bull-case upside of ${pct(upside)} at the horizon. Approve capital only at a size whose bear-case loss fits the risk budget in section 4, monitor against the dashboard in section 6, and exit on kill criteria without waiting for external research to change its mind. No rating is published in a buy-side memo and this document must not be shared outside the firm.</p>
+ <tr><td>Capex vs depreciation</td><td>${pct(vals.capexPct)} vs ${pct(vals.daPct)} of revenue</td><td>Capex above depreciation while FCF conversion falls</td></tr>
+ <tr><td>Net debt</td><td>${fmt(c.netDebt,0)} ${unit} latest</td><td>Net debt rising while free cash flow falls</td></tr>
+ <tr><td>Price vs value</td><td>Weighted value ${money(sc.weightedValue)}</td><td>Price reaches bull value ${money(bull.target)} without estimate upgrades: trim or exit</td></tr></table>
+ <p>Entry at or below ${money(c.price)} only while the decision rule still passes after costs. Add only on filing evidence above triggers or price near bear value with fundamentals intact, re-approved at new size. Exit on any kill criterion, filing restatement, leverage shock, or proof the market-implied path was right. Review date: next filing, date ${NA}.</p>
+ <h2>Internal estimates</h2>
+ ${forecastTable}
+ ${reconciliationHtml}
  <h2>Appendix: internal sources and controls</h2>
  ${sources}
- <p>Internal controls: DRAFT until named analyst sign-off. The analyst must record any personal holding or conflict before the committee relies on this memo, that fact is not known to this tool. Fair value, stance and sizing must be regenerated after any assumption change. Not investment advice and not for external distribution.</p>
+ <p>Assumption evidence: growth, margin, capex and discount rate are company-specific from filing history. Full factor table is in the sell-side appendix and ResearchDesk assumption panel.</p>
+ <p>Internal controls: DRAFT until named analyst sign-off. Analyst must record personal holdings and conflicts before the committee relies on this memo; that fact is ${NA} to this tool. Regenerate after any assumption or probability change. Not investment advice, not for external distribution, no published rating.</p>
  </article>`;
 }

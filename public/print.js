@@ -27,6 +27,7 @@ a{color:inherit;text-decoration:none}
 button{display:none!important}
 table{page-break-inside:avoid}
 h1,h2,h3{page-break-after:avoid}
+.report .headline{font-size:22px}.sell-report .report-section{break-before:page;page-break-before:always}
 `;
 
 const escTitle = s => String(s ?? 'ResearchDesk report')

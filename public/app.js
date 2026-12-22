@@ -4,6 +4,7 @@ import{openPrintWindow}from'./print.js';
 import{buildReportHtml}from'./report.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 const el=id=>document.getElementById(id);
+let scenarioProbabilities={bear:25,base:50,bull:25};
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
 let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=false;
 let manualAssumptions=new Set();
@@ -164,7 +165,7 @@ window.restoreSavedInputs=()=>{
  const s=generatedSnapshot;
  if(!s?.company)return;
  captureReportHtml();
- company=s.company;assump=s.assump;selected=s.selected;horizon=s.horizon||1;audience=s.audience||'sell';applied=true;manualAssumptions=new Set(s.manualKeys||[]);
+ company=s.company;assump=s.assump;selected=s.selected;horizon=s.horizon||1;audience=s.audience||'sell';if(s.scenarioProbabilities)scenarioProbabilities=s.scenarioProbabilities;applied=true;manualAssumptions=new Set(s.manualKeys||[]);
  window._rec=s.rec||recommend(company.sector,company.sic);
  renderWork(window._rec);
  if(el('report'))el('report').innerHTML=lastReportHtml+reportControlsHtml();
@@ -250,7 +251,10 @@ function renderWork(rec){
  <div class="card" id="controls"><h2>4. Generate report, one click</h2>
  <div class="row"><button class="secondary" onclick="setAudience('sell')">Generate sell-side report</button>
  <button class="secondary" onclick="setAudience('buy')">Generate buy-side memo</button></div>
- <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p></div>
+ <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p>
+ <h3>Scenario probabilities, editable, must total 100%</h3>
+ <div class="row">${['bear','base','bull'].map(k=>`<label>${k[0].toUpperCase()+k.slice(1)} %<input type="number" min="0" max="100" step="1" value="${scenarioProbabilities[k]}" oninput="setScenarioProbability('${k}',this.value)"></label>`).join('')}</div>
+ <p id="probMsg" class="small">Bear 25%, base 50%, bull 25%. Buy-side Long needs annualised expected return above 15% and upside/downside at least 2 to 1, otherwise Pass, or Short on clearly negative expected return.</p></div>
  <div id="report"></div>`;
  window._rec=rec;
  updateLiveTarget();
@@ -309,6 +313,7 @@ window.resetAgentAssumptions=(regenerate=false)=>{
  if(regenerate&&applied)generate();
 };
 window.setAudience=a=>{audience=a;generate();};
+window.setScenarioProbability=(k,v)=>{scenarioProbabilities[k]=+v;const t=scenarioProbabilities.bear+scenarioProbabilities.base+scenarioProbabilities.bull;const m=el('probMsg');if(m)m.textContent=`Bear ${scenarioProbabilities.bear}%, base ${scenarioProbabilities.base}%, bull ${scenarioProbabilities.bull}%. Total ${t}%.`+(t===100?'':' Must total exactly 100% before generating.');};
 window.toggleModel=(id,on)=>{const s=selected.find(x=>x.id===id);s.on=on;if(!on)s.weight=0;applied=false;renderWork(window._rec);};
 window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;updateLiveTarget();};
 window.applySelection=()=>{
@@ -386,14 +391,14 @@ window.downloadPptx=()=>{
    // saved inputs through the normal QC and reconciliation path.
    const vals={};for(const k in s.assump)vals[k]=s.assump[k].value;
    const prepared=prepareReport({company:s.company,assumptions:s.assump,values:vals,
-    selected:s.selected.filter(x=>x.on),horizon:s.horizon,audience:s.audience,manualKeys:s.manualKeys||[]});
+    selected:s.selected.filter(x=>x.on),horizon:s.horizon,audience:s.audience,manualKeys:s.manualKeys||[],scenarioProbabilities:s.scenarioProbabilities});
    if(!prepared.qc.ok)throw new Error('Saved inputs no longer pass QC. Restore inputs, check assumptions and regenerate before downloading PPT.');
-   ppt={vals:prepared.values,assumptions:prepared.assumptions,valuation:prepared.valuation,bear:prepared.bear,bull:prepared.bull};
+   ppt={vals:prepared.values,assumptions:prepared.assumptions,valuation:prepared.valuation,bear:prepared.bear,bull:prepared.bull,decision:prepared.decision,scenarios:prepared.scenarios};
    s.ppt=ppt;s.horizonProfile=prepared.horizonProfile;s.reconciliation=prepared.reconciliation;
   }
   downloadReportPptx({company:s.company,audience:s.audience,horizon:s.horizon,rating:s.rating,
    selected:s.selected.filter(x=>x.on),vals:ppt.vals,assumptions:ppt.assumptions,
-   valuation:ppt.valuation,bear:ppt.bear,bull:ppt.bull,
+   valuation:ppt.valuation,bear:ppt.bear,bull:ppt.bull,decision:ppt.decision||s.decision,scenarios:ppt.scenarios||s.scenarios,
    horizonProfile:s.horizonProfile,reconciliation:s.reconciliation});
  }catch(e){alert('PPT download failed: '+e.message);}
 };
@@ -402,7 +407,7 @@ window.generate=()=>{
  const sel=selected.filter(s=>s.on);
  // Agent-selected assumptions auto-reconcile inside evidence ranges.
  // Analyst-set assumptions are used exactly as entered and can QC-block.
- const prepared=prepareReport({company,assumptions:assump,values:aVals(),selected:sel,horizon,audience,manualKeys:[...manualAssumptions]});
+ const prepared=prepareReport({company,assumptions:assump,values:aVals(),selected:sel,horizon,audience,manualKeys:[...manualAssumptions],scenarioProbabilities});
  const vals=prepared.values,v=prepared.valuation,bear=prepared.bear,bull=prepared.bull;
  const title=audience==='sell'?'Sell-side equity research report':'Buy-side investment committee memo';
  const rating=prepared.rating,qc=prepared.qc,reconciliation=prepared.reconciliation;
@@ -431,7 +436,8 @@ window.generate=()=>{
  currentSavedId=null;
  generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
   manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),horizonProfile:cloneJson(prepared.horizonProfile),scenarioDeltas:cloneJson(prepared.scenarioDeltas),
-  ppt:{vals:cloneJson(vals),assumptions:cloneJson(prepared.assumptions),valuation:cloneJson(v),bear:cloneJson(bear),bull:cloneJson(bull)},
+  scenarioProbabilities:cloneJson(scenarioProbabilities),decision:cloneJson(prepared.decision),scenarios:cloneJson(prepared.scenarios),
+  ppt:{vals:cloneJson(vals),assumptions:cloneJson(prepared.assumptions),valuation:cloneJson(v),bear:cloneJson(bear),bull:cloneJson(bull),decision:cloneJson(prepared.decision),scenarios:cloneJson(prepared.scenarios)},
   rec:cloneJson(window._rec||recommend(company.sector,company.sic)),rating,price:company.price,target:v.target,
   title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
  el('report').innerHTML=qcFlags+buildReportHtml({company,prepared,selected:sel,horizon,audience,manualKeys:[...manualAssumptions]})+reportControlsHtml();

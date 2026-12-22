@@ -391,7 +391,7 @@ export function valueCompany(c,a,selected,horizon=1){
  const roll=a.costEquity;const target=pv?pv*Math.pow(1+roll,horizon):null;
  const target12=pv?pv*(1+roll):null;
  const ret12=price&&target12?target12/price-1:null;
- const rating=ret12==null?null:ret12>0.15?'Buy':ret12<-0.05?'Sell':'Hold';
+ const rating=ret12==null?null:ret12>0.15?'Buy':ret12<0?'Sell':'Hold';
  const sanity=price&&pv?Math.abs(pv/price-1)>0.4:false;
  return{horizon,vals,pv,target,target12,ret12,rating:sanity?null:rating,sanity,impliedGrowth,rows,ev,tvShare:ev?(tvFcff/Math.pow(1+a.wacc,years))/ev:null,used,
   annualised:price&&target?Math.pow(target/price,1/horizon)-1:null,totalReturn:price&&target?target/price-1:null};
@@ -421,6 +421,73 @@ export function buySideStance(valuation,bear,price){
   return{stance:'Avoid, or trim if held',downside,reason:`Annualised expected return ${pct(ann)} and bear-case downside ${pct(downside)} do not compensate the portfolio for the risk.`};
  return{stance:'Watch, no position',downside,reason:`Annualised expected return ${pct(ann)} is below a normal hurdle rate. Wait for a better entry price or stronger evidence.`};
 }
+
+// Spec decision engine (Buy_vs_Sell_Side_Agent_Spec.docx sections 6-7).
+export const DECISION_DEFAULTS={hurdleAnnual:0.15,minUpsideDownside:2,shortAnnual:-0.10,
+ scenarioProbabilities:{bear:0.25,base:0.50,bull:0.25},riskBudgetNav:0.005,maxPositionNav:0.05};
+export function normaliseScenarioProbabilities(input){
+ const d=DECISION_DEFAULTS.scenarioProbabilities;
+ const raw={bear:input?.bear??d.bear,base:input?.base??d.base,bull:input?.bull??d.bull};
+ // Accept percentages (25) or fractions (0.25).
+ for(const k in raw)if(raw[k]>1)raw[k]/=100;
+ const total=raw.bear+raw.base+raw.bull;
+ if(![raw.bear,raw.base,raw.bull].every(v=>isFinite(v)&&v>=0)||total<=0)
+  return{probabilities:{...d},total:1,valid:false};
+ return{probabilities:raw,total,valid:Math.abs(total-1)<0.001};
+}
+export function scenarioAnalysis({valuation,bear,bull,price,horizon=1,probabilities,config={}}){
+ const cfg={...DECISION_DEFAULTS,...config};
+ const norm=normaliseScenarioProbabilities(probabilities||cfg.scenarioProbabilities);
+ const p=norm.probabilities;
+ const rows=[
+  {name:'Bear',value:bear?.target,presentValue:bear?.pv,probability:p.bear},
+  {name:'Base',value:valuation?.target,presentValue:valuation?.pv,probability:p.base},
+  {name:'Bull',value:bull?.target,presentValue:bull?.pv,probability:p.bull}];
+ const weightedValue=rows.reduce((a,r)=>a+(isFinite(r.value)?r.value*r.probability:0),0);
+ const weightedPresentValue=rows.reduce((a,r)=>a+(isFinite(r.presentValue)?r.presentValue*r.probability:0),0);
+ const expectedReturn=price>0?weightedValue/price-1:null;
+ const annualisedExpected=price>0&&weightedValue>0?Math.pow(weightedValue/price,1/horizon)-1:null;
+ const upside=bull?.target/price-1,downside=bear?.target/price-1;
+ const upsideDownside=downside<0&&upside>0?upside/Math.abs(downside):(downside>=0?Infinity:0);
+ return{rows,probabilities:p,probabilityTotal:norm.total,probabilitiesValid:norm.valid,
+  weightedValue,weightedPresentValue,expectedReturn,annualisedExpected,upside,downside,upsideDownside,config:cfg};
+}
+export function buyDecision({valuation,bear,bull,price,horizon=1,probabilities,config={},sellRating}){
+ const sc=scenarioAnalysis({valuation,bear,bull,price,horizon,probabilities,config});
+ const cfg=sc.config;let call='Pass',conviction='Low',reason='';
+ if(!sc.probabilitiesValid){reason='Scenario probabilities do not total 100%. Fix them before a capital decision.';}
+ else if(valuation?.sanity){reason='Model value is more than 40% from price. Pass until market-implied expectations are reconciled in writing.';}
+ else if(sc.annualisedExpected>cfg.hurdleAnnual&&sc.upsideDownside>=cfg.minUpsideDownside){
+  call='Long';conviction=sc.annualisedExpected>cfg.hurdleAnnual*1.5&&sc.upsideDownside>=3?'High':'Medium';
+  reason=`Probability-weighted annualised return ${pct(sc.annualisedExpected)} clears the ${pct(cfg.hurdleAnnual)} hurdle and upside/downside is ${fmt(sc.upsideDownside,1)} to 1, at or above the ${cfg.minUpsideDownside} to 1 rule.`;
+ }else if(sc.annualisedExpected<cfg.shortAnnual&&sc.downside<0){
+  call='Short';conviction=sc.annualisedExpected<cfg.shortAnnual*1.5?'Medium':'Low';
+  reason=`Probability-weighted annualised return ${pct(sc.annualisedExpected)} is clearly negative. Borrow cost, availability and squeeze risk are not in the fact pack and must be checked before dealing.`;
+ }else{
+  reason=`Pass by rule: probability-weighted annualised return ${pct(sc.annualisedExpected)} against a ${pct(cfg.hurdleAnnual)} hurdle, upside/downside ${isFinite(sc.upsideDownside)?fmt(sc.upsideDownside,1)+' to 1':'not meaningful because bear value is above price'} against a ${cfg.minUpsideDownside} to 1 minimum.`;
+ }
+ const bearDownsideToday=bear&&price>0?(isFinite(bear.pv)?bear.pv:bear.target)/price-1:null;
+ let indicativeSizeNav=0;
+ if(call==='Long'&&bearDownsideToday<0)indicativeSizeNav=Math.min(cfg.maxPositionNav,cfg.riskBudgetNav/Math.abs(bearDownsideToday));
+ if(call==='Short')indicativeSizeNav=Math.min(0.02,cfg.riskBudgetNav/Math.max(0.10,Math.abs(sc.upside||0.25)));
+ const differs=(sellRating==='Buy'&&call!=='Long')||(sellRating==='Sell'&&call==='Long')||(sellRating==='Hold'&&call!=='Pass');
+ return{call,conviction,reason,indicativeSizeNav,bearDownsideToday,scenarios:sc,
+  entryPrice:price,exitLevels:{bear:bear?.target,base:valuation?.target,bull:bull?.target},
+  callDifference:differs?`Sell-side rating is ${sellRating} on 12-month return, buy-side call is ${call} on probability-weighted return over ${horizon} year(s), the hurdle and upside/downside. Different questions can give different calls.`:null};
+}
+export function buildFactPack(company,prepared){
+ const c=company||{};
+ return{company:{name:c.name,ticker:c.ticker,sector:c.sector||'Not available',market:c.market||'Not available',
+  price:c.price,priceSource:c.priceSource||'Not available',currency:c.currency,unit:c.unit},
+  financials:{years:c.years,revenue:c.revenue,ebit:c.ebit,netIncome:c.netIncome,eps:c.eps,shares:c.shares,netDebt:c.netDebt},
+  filings:c.filings||[],consensus:c.consensus||null,
+  consensusStatus:c.consensus?'Connected':'Not available: no licensed consensus feed is connected.',
+  peers:c.peers||null,news:c.news||null,
+  staleData:c.dataQuality?.missing?.length?c.dataQuality.missing:[],
+  valuation:prepared?{pv:prepared.valuation?.pv,target:prepared.valuation?.target,target12:prepared.valuation?.target12,
+   impliedGrowth:prepared.valuation?.impliedGrowth}:null};
+}
+
 export const fmt=(v,d=2)=>v==null||!isFinite(v)?'n/a':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 export const pct=v=>v==null||!isFinite(v)?'n/a':(v*100).toFixed(1)+'%';
 
@@ -485,7 +552,7 @@ export function liveTargetPreview(company,values,selected,horizon=1,options={}){
 // Pre-report QC agent: deterministic checks run before any report is shown.
 // A failure blocks generation. A warning is an analyst flag that must be
 // visible, for example an assumption deliberately outside its historical range.
-export function qcReport({company:c,assumptions:assump,values:a,selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections=[]}){
+export function qcReport({company:c,assumptions:assump,values:a,selected:sel,horizon,audience,valuation:v,bear,bull,cover,sections=[],scenarios,decision}){
  const failures=[],warnings=[];
  const fail=(check,fix)=>failures.push({check,fix});
  const warn=(check,fix)=>warnings.push({check,fix});
@@ -578,18 +645,22 @@ export function qcReport({company:c,assumptions:assump,values:a,selected:sel,hor
   });
  }else fail('Forecast rows are missing.','Regenerate after loading filing history and assumptions.');
 
- const expectedRating=v&&finite(v.ret12)?(v.ret12>0.15?'Buy':v.ret12<-0.05?'Sell':'Hold'):null;
+ const expectedRating=v&&finite(v.ret12)?(v.ret12>0.15?'Buy':v.ret12<0?'Sell':'Hold'):null;
  if(audience==='sell'){
   if(!expectedRating)fail('Sell-side rating cannot be set.','A sell-side report needs a price and 12-month target before a Buy, Hold or Sell rating.');
-  if(v&&!v.sanity&&v.rating!==expectedRating)fail('Sell-side rating does not match the 12-month return band.','Set rating only from 12-month total return: Buy above 15%, Hold -5% to 15%, Sell below -5%.');
-  for(const required of ['rating','target','catalysts','estimates','risks','disclosures'])if(!sections.includes(required))fail(`Sell-side report is missing the ${required} section.`,'Add the missing external-client section before generating.');
+  if(v&&!v.sanity&&v.rating!==expectedRating)fail('Sell-side rating does not match the 12-month return band.','Set rating only from 12-month total return: Buy above 15%, Hold 0% to 15%, Sell below 0%.');
+  for(const required of ['front page','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures'])if(!sections.includes(required))fail(`Sell-side report is missing the ${required} section.`,'Add the missing external-client section before generating.');
   if(sections.includes('sizing'))fail('Sell-side report contains buy-side position sizing.','Remove internal sizing from the external client report.');
  }else if(audience==='buy'){
   if(cover&&!/no published rating/i.test(String(cover.rating||'')))fail('Buy-side memo shows a published rating.','Remove the rating. Buy-side memos show expected return, downside and sizing for the investment committee.');
-  for(const required of ['decision','variant view','downside','sizing','break triggers','monitoring','estimates','risks','conclusion'])if(!sections.includes(required))fail(`Buy-side memo is missing the ${required} section.`,'Add the missing internal investment committee section before generating.');
+  for(const required of ['decision','thesis','variant perception','market-implied expectations','business in brief','key drivers','scenarios','catalysts','pre-mortem','position','kill criteria'])if(!sections.includes(required))fail(`Buy-side memo is missing the ${required} section.`,'Add the missing internal investment committee section before generating.');
   if(sections.includes('rating'))fail('Buy-side memo contains a sell-side rating section.','Replace rating with variant view, expected return and downside.');
  }else fail('Report audience is not selected.','Choose sell-side report or buy-side memo.');
 
+ if(scenarios&&!scenarios.probabilitiesValid)fail('Scenario probabilities do not total 100%.','Edit bear, base and bull probabilities so they total exactly 100%.');
+ if(audience==='buy'&&decision&&!['Long','Short','Pass'].includes(decision.call))fail('Buy-side call is not Long, Short or Pass.','Apply the decision rules: hurdle, upside/downside, then Pass.');
+ if(!c?.consensus)warn('Consensus data is not available.','State missing consensus in the report. Do not invent a consensus gap.');
+ if(c?.dataQuality?.missing?.length)warn('Stale or missing data: '+c.dataQuality.missing.join(', ')+'.','Flag it visibly in the report appendix.');
  if(cover){
   for(const [k,val] of Object.entries(cover)){
    if(val==null||/null|undefined|nan|n\/a/i.test(String(val)))fail(`Cover field ${k} is blank or shows n/a.`,'Fix the missing price, target, return or rating input. The cover must never show null or n/a.');
@@ -727,7 +798,7 @@ export function reconcileAssumptions({company,assumptions,values,selected,horizo
 
 // One preparation path for every report. Auto assumptions are reconciled
 // first. Manual assumptions are checked exactly as entered and can block.
-export function prepareReport({company,assumptions,values,selected,horizon=1,audience='sell',manualKeys=[]}){
+export function prepareReport({company,assumptions,values,selected,horizon=1,audience='sell',manualKeys=[],scenarioProbabilities,decisionConfig}){
  const reconciliation=reconcileAssumptions({company,assumptions,values,selected,horizon,manualKeys});
  const finalValues=reconciliation.values;
  const sel=(selected||[]).filter(s=>s.on!==false);
@@ -737,8 +808,11 @@ export function prepareReport({company,assumptions,values,selected,horizon=1,aud
  const bull=valueCompany(company,{...finalValues,growth:finalValues.growth+deltas.growthDelta,ebitMargin:finalValues.ebitMargin+deltas.marginDelta},sel,horizon);
  const rating=audience==='buy'?'No published rating':(valuation.sanity?'Rating withheld, sanity check':(valuation.rating||'Rating unavailable, price missing')+(valuation.rating?' (model implied)':''));
  const cover={rating,price:fmt(company?.price),target:fmt(valuation.target),totalReturn:pct(valuation.totalReturn),annualised:pct(valuation.annualised)};
- const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['decision','variant view','downside','sizing','break triggers','monitoring','estimates','risks','conclusion'];
- const rawQc=qcReport({company,assumptions,values:finalValues,selected:sel,horizon,audience,valuation,bear,bull,cover,sections});
+ const sections=audience==='sell'?['front page','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures']:['decision','thesis','variant perception','market-implied expectations','business in brief','key drivers','scenarios','catalysts','pre-mortem','position','kill criteria'];
+ const sellRatingWord=valuation.rating;
+ const decision=buyDecision({valuation,bear,bull,price:company?.price,horizon,probabilities:scenarioProbabilities,config:decisionConfig,sellRating:sellRatingWord});
+ const scenarios=decision.scenarios;
+ const rawQc=qcReport({company,assumptions,values:finalValues,selected:sel,horizon,audience,valuation,bear,bull,cover,sections,scenarios,decision});
  let qc=rawQc;
  const manual=reconciliation.manual;
  if(!manual.length&&!rawQc.ok){
@@ -768,5 +842,5 @@ export function prepareReport({company,assumptions,values,selected,horizon=1,aud
   }
  }
  return{values:finalValues,assumptions:finalAssumptions,selected:sel,horizon,audience,horizonProfile:horizonProfile(horizon),scenarioDeltas:deltas,
-  valuation,bear,bull,rating,cover,sections,qc,rawQc,reconciliation,manual};
+  valuation,bear,bull,rating,cover,sections,qc,rawQc,reconciliation,manual,decision,scenarios,factPack:buildFactPack(company,{valuation})};
 }
