@@ -319,6 +319,7 @@ function buildSlides(d){
     'Automatically generated draft. Not personal investment advice. Legal review required before publishing recommendations.',
     ...(c.dataQuality?.derived?.length?['Derived figures (from reported filing components): '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${d.field} = ${d.formula}`).join('; ')+'.']:[]),
     ...(c.dataQuality?.predecessor?[c.dataQuality.predecessor.note]:[]),...(c.dataQuality?.basisChange?[c.dataQuality.basisChange.note]:[]),...(c.dataQuality?.note?[c.dataQuality.note]:[]),
+    ...(c.dataQuality?.freshness?.note?[c.dataQuality.freshness.note]:[]),
     ...(c.dataQuality?.missing?.length?['Not reported or calculable from source data: '+c.dataQuality.missing.join(', ')+'.']:[]),
     ...(d.reconciliation?.adjustments?.length?[`Agent assumptions were reconciled inside evidence ranges before generation (${d.reconciliation.adjustments.length} adjustment(s), detailed in the written report).`]
       :['Agent assumptions passed the sanity check without adjustment, or analyst-set values were used exactly as entered.'])],13.5)]),

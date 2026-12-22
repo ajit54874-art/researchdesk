@@ -214,7 +214,7 @@ function renderWork(rec){
   dq.missing?.length?`Still not reported or calculable: ${dq.missing.join(', ')}.`:'',dq.basisChange?esc(dq.basisChange.note):'',dq.note?esc(dq.note):''].filter(Boolean).join(' ');
  el('work').innerHTML=`
  <section class="company-panel"><div><p class="eyebrow">Selected company</p><h2>${esc(company.name)} <span>(${company.ticker})</span></h2></div><div class="price-chip"><span>Price</span><b>${curSym()}${fmt(company.price)}</b></div></section>
- <p class="small company-meta">${esc(company.sector)}${company.exchange?' | '+esc(company.exchange):''} | Price ${curSym()}${fmt(company.price)} (${esc(company.priceSource)}) | ${unitLabel()} unless per share. Tap any number for its source.</p>
+ <p class="small company-meta">${esc(company.sector)}${company.exchange?' | '+esc(company.exchange):''} | Price ${curSym()}${fmt(company.price)} (${esc(company.priceSource)}) | ${unitLabel()} unless per share. Latest actual year ${esc(company.years?.at(-1)||'n/a')}${company.dataQuality?.freshness?.status&&company.dataQuality.freshness.status!=='current'?' ('+esc(company.dataQuality.freshness.status.replaceAll('-',' '))+')':''}. Tap any number for its source.</p>
  ${dqNote?`<p class="small">${dqNote}</p>`:''}
  <div class="table-wrap"><table class="financials"><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${fin('Revenue',company.revenue,'revenue')}${fin('EBIT',company.ebit,'ebit')}${fin('Net income',company.netIncome,'netIncome')}
