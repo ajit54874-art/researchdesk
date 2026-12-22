@@ -6,7 +6,7 @@ const app=document.getElementById('app'),userbar=document.getElementById('userba
 const el=id=>document.getElementById(id);
 let scenarioProbabilities={bear:25,base:50,bull:25};
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
-let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=false;
+let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=false,currentStep=1;
 let manualAssumptions=new Set();
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d;};
@@ -43,8 +43,72 @@ window.showUsers=async()=>{const users=await api('/api/users');
  <button class="secondary" onclick="setStatus('${u.id}','remove')">Remove</button></td></tr>`).join('')}</table>
  <p><button onclick="goHome()">Back to search</button></p></div>`;};
 window.setStatus=async(id,status)=>{await api('/api/users/status',{method:'POST',body:JSON.stringify({id,status})});boot();};
+const PROGRESS_STEPS=[
+ {n:1,label:'Search company',target:'step-search'},
+ {n:2,label:'Choose models',target:'step-models'},
+ {n:3,label:'Check assumptions',target:'step-assumptions'},
+ {n:4,label:'Generate report',target:'step-generate'}];
+function progressState(n){
+ const locked=n>1&&!company;
+ const done=n===1?!!company:n===2?applied:n===3?!!generatedSnapshot||(applied&&currentStep===4):!!generatedSnapshot;
+ return{locked,done,current:n===currentStep};
+}
+function progressHelpText(){
+ if(currentStep===1)return company?'Company selected. Next, choose the valuation models in step 2.':'Start here: search and select a company. Steps 2 to 4 unlock after that.';
+ if(currentStep===2)return applied?'Models applied. Next, check the assumptions in step 3.':'Choose the valuation models and timeframe, then click Apply selection.';
+ if(currentStep===3)return applied?'Check the assumptions. When they look right, go to step 4 to generate the report.':'Check the assumptions here. Apply your model selection in step 2 before generating a report.';
+ return generatedSnapshot?'Report generated below. You can edit it, save it, or download the PDF or PPT.':'Choose sell-side or buy-side to generate the report in one click.';
+}
+function progressHtml(){
+ return`<nav class="progress" aria-label="Report progress"><p class="progress-title">How it works</p><ol>${PROGRESS_STEPS.map(s=>{
+  const st=progressState(s.n);
+  const status=st.locked?'Locked, select a company first':st.current?'You are here':st.done?'Done':'To do';
+  return`<li><button type="button" data-progress-step="${s.n}" class="${st.current?'is-current':''}${st.done?' is-done':''}${st.locked?' is-locked':''}" ${st.current?'aria-current="step"':''} ${st.locked?'disabled title="Select a company first"':''} onclick="goToStep(${s.n})"><span class="progress-num" aria-hidden="true">${st.done?'✓':s.n}</span><span class="progress-label">${s.label}</span><span class="progress-state">${status}</span></button></li>`;}).join('')}</ol><p id="progressHelp" class="progress-help" aria-live="polite">${progressHelpText()}</p></nav>`;
+}
+let progressSpyBound=false;
+function bindProgressSpy(){
+ if(progressSpyBound)return;progressSpyBound=true;
+ let ticking=false;
+ window.addEventListener('scroll',()=>{
+  if(ticking)return;ticking=true;
+  requestAnimationFrame(()=>{
+   ticking=false;
+   if(!document.querySelector('[data-progress-step]'))return;
+   if(!company){if(currentStep!==1)setCurrentStep(1);return;}
+   const marks=[[4,'report'],[4,'step-generate'],[3,'step-assumptions'],[2,'step-models'],[1,'step-search']];
+   for(const[n,id]of marks){const node=el(id);if(node&&node.getBoundingClientRect().top<=180){if(currentStep!==n)setCurrentStep(n);break;}}
+  });
+ },{passive:true});
+}
+function updateProgress(){
+ bindProgressSpy();
+ document.querySelectorAll('[data-progress-step]').forEach(btn=>{
+  const n=+btn.dataset.progressStep,st=progressState(n);
+  btn.classList.toggle('is-current',st.current);
+  btn.classList.toggle('is-done',st.done);
+  btn.classList.toggle('is-locked',st.locked);
+  btn.disabled=st.locked;
+  if(st.locked)btn.title='Select a company first';else btn.removeAttribute('title');
+  if(st.current)btn.setAttribute('aria-current','step');else btn.removeAttribute('aria-current');
+  const num=btn.querySelector('.progress-num');if(num)num.textContent=st.done?'✓':String(n);
+  const state=btn.querySelector('.progress-state');
+  if(state)state.textContent=st.locked?'Locked, select a company first':st.current?'You are here':st.done?'Done':'To do';
+ });
+ const help=el('progressHelp');if(help)help.textContent=progressHelpText();
+}
+function setCurrentStep(n){
+ currentStep=n>1&&!company?1:n;
+ updateProgress();
+}
+window.goToStep=n=>{
+ if(n>1&&!company)return;
+ const step=PROGRESS_STEPS.find(s=>s.n===n),target=step&&el(step.target);
+ if(!target)return;
+ setCurrentStep(n);
+ target.scrollIntoView({behavior:'smooth',block:'start'});
+};
 function searchCardHtml(){
- return`<div class="card hero-card"><div class="steps" aria-label="Workflow"><span class="active">1 Company</span><span>2 Models</span><span>3 Assumptions</span><span>4 Report</span></div><p class="eyebrow">SEC EDGAR and BSE annual reports</p><h1>Search and select company</h1>
+ return`<div class="card hero-card" id="step-search">${progressHtml()}<p class="eyebrow">SEC EDGAR and BSE annual reports</p><h1>Search company</h1>
  <p class="small">US listed companies from SEC EDGAR filings, and Indian companies in INR crore from their published annual reports filed on BSE. One row per company, even if listed on both NSE and BSE. Search RELIANCE, TCS, HDFCBANK or MSFT.</p>
  <div class="actions">
   <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
@@ -62,12 +126,12 @@ function bindSearch(){
 }
 function ensureWorkShell(){
  if(el('work'))return;
- app.innerHTML=searchCardHtml();bindSearch();
+ app.innerHTML=searchCardHtml();bindSearch();updateProgress();
  if(company&&el('q'))el('q').value=company.name;
 }
 function homeView(){
- company=null;assump=null;selected=[];applied=false;currentSavedId=null;generatedSnapshot=null;lastReportHtml='';manualAssumptions=new Set();
- app.innerHTML=searchCardHtml();bindSearch();
+ company=null;assump=null;selected=[];applied=false;currentSavedId=null;generatedSnapshot=null;lastReportHtml='';manualAssumptions=new Set();currentStep=1;
+ app.innerHTML=searchCardHtml();bindSearch();updateProgress();
 }
 window.loadSample=async()=>{
  if(sampleLoading)return;
@@ -110,6 +174,7 @@ window.backToWorkspace=()=>{
    if(generatedSnapshot&&lastReportHtml.includes('generatedReport')&&!lastReportHtml.includes('data-save-report'))
     el('report').insertAdjacentHTML('beforeend',reportControlsHtml());
   }
+  setCurrentStep(lastReportHtml?4:applied?3:2);
  }else homeView();
 };
 const audienceLabel=a=>a==='buy'?'Buy-side memo':'Sell-side report';
@@ -171,6 +236,7 @@ window.restoreSavedInputs=()=>{
  if(el('report'))el('report').innerHTML=lastReportHtml+reportControlsHtml();
  const article=el('report')?.querySelector('article');
  if(article){article.id='generatedReport';article.contentEditable='true';}
+ setCurrentStep(4);
  el('report')?.scrollIntoView({behavior:'smooth'});
 };
 window.deleteSavedReport=async(id)=>{
@@ -194,8 +260,9 @@ window.pick=async(cik,ticker,name,market='US')=>{
  const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
  selected.find(s=>s.on).weight+=100-w*rec.ids.length;
- applied=false;
+ applied=false;currentStep=2;
  renderWork(rec);
+ setCurrentStep(2);
 };
 function factorTableHtml(a){
  if(!a?.factors?.length)return'';
@@ -219,7 +286,7 @@ function renderWork(rec){
  <div class="table-wrap"><table class="financials"><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${fin('Revenue',company.revenue,'revenue')}${fin('EBIT',company.ebit,'ebit')}${fin('Net income',company.netIncome,'netIncome')}
  ${fin('Depreciation',company.da,'da')}${fin('Capex',company.capex,'capex')}</table></div>
- <div class="card section-card"><p class="eyebrow">Step 2</p><h2>Valuation models and target timeline</h2>
+ <div class="card section-card" id="step-models"><p class="eyebrow">Step 2 of 4: Choose models</p><h2>Valuation models and target timeline</h2>
  <p class="small"><b>Recommended for this industry:</b> ${esc(rec.reason)}</p>
  ${MODELS.map(m=>{const s=selected.find(x=>x.id===m.id);return`<div class="model-row ${s.on?'selected':''}">
   <label><input type="checkbox" ${s.on?'checked':''} onchange="toggleModel('${m.id}',this.checked)">
@@ -231,7 +298,7 @@ function renderWork(rec){
  <h3>Target timeline: <span id="hlab">${horizon} year</span></h3>
  <input class="slider" type="range" min="1" max="10" value="${horizon}" oninput="setHorizon(this.value)">
  </div>
- <div class="card section-card"><p class="eyebrow">Step 3</p><h2>Assumptions, evidence based</h2>
+ <div class="card section-card" id="step-assumptions"><p class="eyebrow">Step 3 of 4: Check assumptions</p><h2>Assumptions, evidence based</h2>
  <p class="small">Agent assumptions are company-specific, derived from this company's revenue acceleration, margin and capex trends, FCF conversion, leverage, ROE, size and SIC, not sector averages. Two companies in the same industry will not get the same growth, margin, WACC or multiples unless their evidence is truly the same. Open the factor table under any assumption to see why. They also adjust automatically to the selected timeframe: 1 year uses recent growth, margin and current multiples, while 5 to 10 years fade growth toward terminal growth, mean-revert margin, move capex toward depreciation, normalise multiples, keep WACC stable and widen the scenario band at lower confidence. They are reconciled automatically inside their evidence ranges before a report is generated. If you move a slider or type your own value, that assumption becomes analyst-set: it stays exactly as entered when the timeframe changes, and QC can block the report if it fails. Reset returns to agent assumptions for the selected timeframe.</p>
  <p id="horizonBasis" class="small"><b>${esc(horizonProfile(horizon).label)} basis:</b> ${esc(horizonProfile(horizon).basis)} ${esc(horizonProfile(horizon).confidenceNote)}</p>
  <p><button class="secondary" onclick="resetAgentAssumptions()">Reset to agent assumptions</button> <span id="manualMsg" class="small"></span></p>
@@ -248,7 +315,7 @@ function renderWork(rec){
     oninput="setAssump('${k}',this.value)" aria-label="${esc(cfg.label)} value">
   </div></div>`;}).join('')}
  </div>
- <div class="card section-card generate-card" id="controls"><p class="eyebrow">Step 4</p><h2>Generate report, one click</h2>
+ <div class="card section-card generate-card" id="step-generate"><p class="eyebrow">Step 4 of 4: Generate report</p><h2>Choose report type, one click</h2>
  <div class="report-choices"><button class="sell-choice" onclick="setAudience('sell')"><b>Sell-side report</b><span>External clients. Rating, target, thesis, catalysts.</span></button>
  <button class="buy-choice" onclick="setAudience('buy')"><b>Buy-side memo</b><span>Internal IC. Decision, sizing, kill criteria.</span></button></div>
  <p class="small">Report is generated from your selected models, timeframe and assumptions. Analyst can edit after generation, sign off before sharing.</p>
@@ -258,6 +325,7 @@ function renderWork(rec){
  <div id="report"></div>`;
  window._rec=rec;
  updateLiveTarget();
+ updateProgress();
 }
 function updateLiveTarget(){
  const box=el('livePreview');if(!box||!company||!assump)return;
@@ -304,27 +372,29 @@ window.setAssump=(k,v)=>{
  if(input&&Number(input.value)!==value)input.value=value;
  if(label)label.textContent=formatAssumption(k,value);
  updateLiveTarget();
+ setCurrentStep(3);
 };
 window.resetAgentAssumptions=(regenerate=false)=>{
  if(!company)return;
  assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;
  renderWork(window._rec||recommend(company.sector,company.sic));
+ setCurrentStep(3);
  if(regenerate&&applied)generate();
 };
 window.setAudience=a=>{audience=a;generate();};
 window.setScenarioProbability=(k,v)=>{scenarioProbabilities[k]=+v;const t=scenarioProbabilities.bear+scenarioProbabilities.base+scenarioProbabilities.bull;const m=el('probMsg');if(m)m.textContent=`Bear ${scenarioProbabilities.bear}%, base ${scenarioProbabilities.base}%, bull ${scenarioProbabilities.bull}%. Total ${t}%.`+(t===100?'':' Must total exactly 100% before generating.');};
-window.toggleModel=(id,on)=>{const s=selected.find(x=>x.id===id);s.on=on;if(!on)s.weight=0;applied=false;renderWork(window._rec);};
-window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;updateLiveTarget();};
+window.toggleModel=(id,on)=>{const s=selected.find(x=>x.id===id);s.on=on;if(!on)s.weight=0;applied=false;currentStep=2;renderWork(window._rec);setCurrentStep(2);};
+window.setWeight=(id,v)=>{selected.find(x=>x.id===id).weight=+v;applied=false;updateLiveTarget();setCurrentStep(2);};
 window.applySelection=()=>{
  const total=selected.filter(s=>s.on&&s.id!=='reverse').reduce((a,s)=>a+s.weight,0);
- if(Math.round(total)!==100){el('wmsg').textContent=`Weights must total 100%. Current total ${total}%.`;updateLiveTarget();return;}
+ if(Math.round(total)!==100){el('wmsg').textContent=`Weights must total 100%. Current total ${total}%.`;updateLiveTarget();setCurrentStep(2);return;}
  applied=true;el('wmsg').textContent='Selection applied and locked: '+selected.filter(s=>s.on).map(s=>s.id+' '+s.weight+'%').join(', ');
- updateLiveTarget();
+ updateLiveTarget();setCurrentStep(3);
 };
 window.replaceRecommended=()=>{const rec=window._rec;const w=Math.floor(100/rec.ids.length);
  selected=MODELS.map(m=>({id:m.id,on:rec.ids.includes(m.id),weight:rec.ids.includes(m.id)?w:0}));
- selected.find(s=>s.on).weight+=100-w*rec.ids.length;applied=false;renderWork(rec);};
+ selected.find(s=>s.on).weight+=100-w*rec.ids.length;applied=false;currentStep=2;renderWork(rec);setCurrentStep(2);};
 window.sourcePop=(key,i)=>{const s=company.sources[key]?.[i];
  popup.classList.remove('hidden');
  if(!s){popup.innerHTML=`<b>Source</b><p>Not reported in the source data and not calculable from reported components for this period.</p>
@@ -403,7 +473,7 @@ window.downloadPptx=()=>{
  }catch(e){alert('PPT download failed: '+e.message);}
 };
 window.generate=()=>{
- if(!applied){alert('Click Apply selection first. Your exact ticks will be locked.');return;}
+ if(!applied){setCurrentStep(2);alert('Click Apply selection first. Your exact ticks will be locked.');el('step-models')?.scrollIntoView({behavior:'smooth'});return;}
  const sel=selected.filter(s=>s.on);
  // Agent-selected assumptions auto-reconcile inside evidence ranges.
  // Analyst-set assumptions are used exactly as entered and can QC-block.
@@ -419,7 +489,7 @@ window.generate=()=>{
   <ul>${qc.failures.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">Fix: ${esc(f.fix)}</span></li>`).join('')}</ul>
   ${qc.warnings.length?`<h3>Analyst flags</h3><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul>`:''}
   ${manual?'<p><button onclick="resetAgentAssumptions(true)">Reset to agent assumptions and generate</button></p>':''}</div>`;
-  lastReportHtml=el('report').innerHTML;el('report').scrollIntoView({behavior:'smooth'});return;
+  lastReportHtml=el('report').innerHTML;setCurrentStep(manual?3:4);el('report').scrollIntoView({behavior:'smooth'});return;
  }
  // Show the reconciled agent values in the assumption editor, so what the
  // user sees is exactly what the report used.
@@ -442,6 +512,7 @@ window.generate=()=>{
   title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
  el('report').innerHTML=qcFlags+buildReportHtml({company,prepared,selected:sel,horizon,audience,manualKeys:[...manualAssumptions]})+reportControlsHtml();
  lastReportHtml=el('report').innerHTML;
+ setCurrentStep(4);
  el('report').scrollIntoView({behavior:'smooth'});
 };
 boot();
