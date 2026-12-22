@@ -123,8 +123,8 @@ function ratioRows(d){
   ['EBIT margin',pct(c.ebit.at(-1)/c.revenue.at(-1)),pct(rows[0].ebit/rows[0].revenue),pct(rows[2].ebit/rows[2].revenue),pct(rows[4].ebit/rows[4].revenue)],
   ['Net margin',pct(c.netIncome.at(-1)/c.revenue.at(-1)),pct(rows[0].netIncome/rows[0].revenue),pct(rows[2].netIncome/rows[2].revenue),pct(rows[4].netIncome/rows[4].revenue)],
   ['EPS, '+(c.currency||'USD'),num(c.eps?.at(-1),2),num(epsAt(0),2),num(epsAt(2),2),num(epsAt(4),2)],
-  ['P/E at current price',c.eps?.at(-1)>0?num(c.price/c.eps.at(-1),1)+'x':'n/a',peAt(0)?num(peAt(0),1)+'x':'n/a',peAt(2)?num(peAt(2),1)+'x':'n/a',peAt(4)?num(peAt(4),1)+'x':'n/a'],
-  ['FCF yield','n/a',...[0,2,4].map(i=>c.shares&&c.price?pct(rows[i].fcfe/c.shares/c.price):'n/a')],
+  ['P/E at current price',c.eps?.at(-1)>0?num(c.price/c.eps.at(-1),1)+'x':c.eps?.at(-1)<0?'neg. EPS':'n/a',peAt(0)?num(peAt(0),1)+'x':'n/a',peAt(2)?num(peAt(2),1)+'x':'n/a',peAt(4)?num(peAt(4),1)+'x':'n/a'],
+  ['FCF yield',c.cfo?.at(-1)!=null&&c.capex?.at(-1)!=null&&c.shares&&c.price?pct((c.cfo.at(-1)-c.capex.at(-1))/c.shares/c.price):'n/a',...[0,2,4].map(i=>c.shares&&c.price?pct(rows[i].fcfe/c.shares/c.price):'n/a')],
   ['ROE',pct(c.roe),'','',''],
   ['Net debt, '+unitOf(c),num(c.netDebt),'','','']];
 }
@@ -149,7 +149,7 @@ function buildSlides(d){
     textBox(x+0.2,4.22,2.45,0.32,[para(k[0],{size:10.5,bold:true,color:'BCD0EA',spaceAfter:0})])+
     textBox(x+0.2,4.56,2.45,0.62,[para(k[1],{size:k[1].length>18?15:20,bold:true,color:WHITE,spaceAfter:0})]);
   }),
-  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?'INR crore, vendor annual summary':'SEC EDGAR XBRL'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:'BCD0EA',spaceAfter:2}),
+  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?(c.annualReport?'INR crore, company annual report (BSE filing)':'INR crore, vendor annual summary'):'SEC EDGAR XBRL (10-K)'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:'BCD0EA',spaceAfter:2}),
    para('Not investment advice. Forecasts are model estimates, not company guidance or consensus.',{size:10,color:'BCD0EA',spaceAfter:0})])].join(''));
  // 2 Key points
  const keyPoints=[
@@ -227,7 +227,7 @@ function buildSlides(d){
  slides.push([...headerFooter('Forecasts',6,c,d.audience),
   textBox(0.65,1.22,12,0.4,[para('Forecast, model estimates from the assumptions on slide 9', {size:14,bold:true,spaceAfter:0})]),
   table(0.65,1.68,12.05,forecastRows,[3.1,1.8,1.8,1.8,1.8,1.8],{fontSize:12.5,rowH:0.42}),
-  textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?'INR crore vendor summary':'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
+  textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?(c.annualReport?'INR crore, annual report':'INR crore vendor summary'):'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
   table(0.65,5.3,12.05,histRows,[3.1,...(c.years||[]).map(()=>1.8)],{fontSize:11.5,rowH:0.36})].join(''));
  // 7 Ratios
  slides.push([...headerFooter('Ratios',7,c,d.audience),
@@ -270,7 +270,7 @@ function buildSlides(d){
  slides.push([...headerFooter('Appendix: sources and disclosures',10,c,d.audience),
   textBox(0.65,1.4,7.6,5.3,[
    para('Sources and method',{size:16,bold:true,spaceAfter:10}),
-   ...bullets([c.market==='IN'?'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.':'Financials from SEC EDGAR XBRL filings. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
+   ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
     `Price source: ${c.priceSource||'n/a'}.`,
     'Arithmetic is deterministic code. AI does not calculate figures.',
     'Consensus is not shown because no licensed consensus feed is connected.',
