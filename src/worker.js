@@ -3,10 +3,12 @@
 import {INDIA_STATIC,INDIA_STATIC_GENERATED_AT} from './india-static.js';
 const UA='ResearchDesk researchdesk@example.com';
 const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content-type':'application/json'}});
-// Annual-report PDFs are an enhancement, never a blocker: the company
-// response waits at most 8s for them, then returns the labelled vendor
-// summary while the bounded background parse finishes and caches in D1.
-export const ANNUAL_REPORT_RESPONSE_BUDGET_MS=8000;
+// Annual-report PDFs are an enhancement, never a blocker. Non-embedded
+// India companies return the labelled vendor summary inside a 1.8s
+// response budget; the bounded annual-report parse runs only in the
+// background (waitUntil) and caches in D1 for the next load.
+export const ANNUAL_REPORT_RESPONSE_BUDGET_MS=1900;
+export const INDIA_VENDOR_RESPONSE_BUDGET_MS=1900;
 export const ANNUAL_REPORT_WORK_BUDGET_MS=25000;
 export const ANNUAL_REPORT_MAX_PDF_BYTES=24e6;
 export const ANNUAL_REPORT_CACHE_VERSION='ar-v2';
@@ -449,7 +451,7 @@ async function company(cik,ticker){
   }catch(e){/* keep original empty financials, missing fields stay flagged */}
  }
  let price=null,priceSource='n/a';
- try{const r=await fetchWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':'Mozilla/5.0'}},4000);
+ try{const r=await fetchWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=1d`,{headers:{'user-agent':YAHOO_UA}},2000);
   const d=await withDeadline(r.json(),3000,{});const meta=d?.chart?.result?.[0]?.meta;if(meta?.regularMarketPrice){price=meta.regularMarketPrice;priceSource='Yahoo Finance delayed quote';}}catch(e){}
  if(!price){try{const r=await fetchWithTimeout(`https://stooq.com/q/l/?s=${ticker.toLowerCase()}.us&f=sd2t2ohlcv&h&e=csv`,{},4000);
   const txt=await withDeadline(r.text(),3000,'');const line=txt.trim().split('\n')[1];if(line){const v=parseFloat(line.split(',')[6]);if(v>0){price=v;priceSource='Stooq delayed quote';}}}catch(e){}}
@@ -958,7 +960,8 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  const fin={...finRaw};
  for(const k of ['totalRevenue','ebitda','operatingCashflow','freeCashflow','totalDebt','totalCash','grossProfits'])
   if(raw(fin[k])!=null)fin[k]={raw:raw(fin[k])*fx};
- const annual=[...(r.incomeStatementHistory?.incomeStatementHistory||[])].reverse();
+ const annual=[...(r.incomeStatementHistory?.incomeStatementHistory||[])]
+  .filter(x=>raw(x.totalRevenue)>0).reverse(); // drop zero/blank vendor years (SUZLON, IRFC oldest rows)
  const years=annual.map(x=>(x.endDate?.fmt||'').slice(0,4));
  const periodEnds=annual.map(x=>x.endDate?.fmt||null);
  const revenue=annual.map(x=>crore(raw(x.totalRevenue)));
@@ -1409,15 +1412,98 @@ export async function indiaAnnualReports(symbol,fin={},opts={}){
   annualReportCache.set(base,out);
  return out;
 }
-async function yahooCrumb(){
+const YAHOO_UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+// The Yahoo crumb handshake (fc.yahoo.com cookie + getcrumb) costs over a
+// second, which alone blew the load budget for non-embedded companies
+// (SUZLON). Cache crumb+cookie in the isolate and reuse; refresh only on
+// an invalid-crumb response. A short user-agent also produced crumbs
+// Yahoo rejected, so use a full browser UA and keep every Set-Cookie.
+let yahooCrumbCache=null;
+export function _resetIndiaCaches(){yahooCrumbCache=null;indiaVendorCache.clear();
+ annualReportCache.clear();}
+async function yahooCrumb(force=false){
+ if(!force&&yahooCrumbCache&&yahooCrumbCache.expires>Date.now())return yahooCrumbCache;
  let cookie='';
- try{const r=await fetchWithTimeout('https://fc.yahoo.com',{headers:{'user-agent':'Mozilla/5.0'}},3000);
-  cookie=(r.headers.get('set-cookie')||'').split(';')[0];}catch(e){}
+ try{const r=await fetchWithTimeout('https://fc.yahoo.com',{headers:{'user-agent':YAHOO_UA}},700);
+  const list=r.headers.getSetCookie?r.headers.getSetCookie():[r.headers.get('set-cookie')||''];
+  cookie=list.filter(Boolean).map(c=>c.split(';')[0]).join('; ');}catch(e){}
  try{
   const r=await fetchWithTimeout('https://query1.finance.yahoo.com/v1/test/getcrumb',
-   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}},3000);
-  return{crumb:await withDeadline(r.text(),2000,''),cookie};
+   {headers:{'user-agent':YAHOO_UA,...(cookie?{cookie}:{})}},800);
+  const crumb=await withDeadline(r.text(),500,'');
+  if(!crumb||crumb.length>50||crumb.startsWith('{'))return{crumb:'',cookie};
+  yahooCrumbCache={crumb,cookie,expires:Date.now()+15*60e3};
+  return yahooCrumbCache;
  }catch(e){return{crumb:'',cookie};}
+}
+const INDIA_QS_MODS='incomeStatementHistory,balanceSheetHistory,cashflowStatementHistory,price,assetProfile,defaultKeyStatistics,financialData,summaryDetail';
+async function fetchIndiaQuoteSummary(sym,deadline){
+ for(let attempt=0;attempt<2;attempt++){
+  const remaining=deadline-Date.now();
+  if(remaining<120)return null;
+  const {crumb,cookie}=await yahooCrumb(attempt>0);
+  const left=deadline-Date.now();
+  if(left<80)return null;
+  try{
+   const one=async host=>{
+    const r=await fetchWithTimeout(
+     `https://${host}.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${INDIA_QS_MODS}&crumb=${encodeURIComponent(crumb)}`,
+     {headers:{'user-agent':YAHOO_UA,...(cookie?{cookie}:{})}},Math.min(1100,left));
+    const d=await withDeadline(r.json(),Math.max(100,deadline-Date.now()),null);
+    if(!d?.quoteSummary?.result?.[0])throw new Error('invalid crumb');
+    return d;};
+   const d=await Promise.any([one('query2'),one('query1')]).catch(()=>null);
+   if(d?.quoteSummary?.result?.[0])return d;
+   // Invalid crumb: refresh once, only if the budget still allows it.
+   if(attempt===0&&deadline-Date.now()>900){yahooCrumbCache=null;continue;}
+   return null;
+  }catch(e){
+   if(attempt===0&&deadline-Date.now()>900){yahooCrumbCache=null;continue;}
+   return null;
+  }
+ }
+ return null;
+}
+// Vendor-summary cache (memory + D1) for non-embedded India companies.
+// Annual financials change quarterly, so a 24h-old summary is fresh; the
+// price is always fetched live with a short cap. A stale entry is the
+// fallback when Yahoo is slow, so a load never hangs or hard-fails.
+const indiaVendorCache=new Map();
+const INDIA_CACHE_FRESH_MS=24*3600e3;
+let indiaCacheTableReady=false;
+async function ensureIndiaCacheTable(db){
+ if(!db||indiaCacheTableReady)return;
+ await db.prepare(`CREATE TABLE IF NOT EXISTS india_company_cache(
+  symbol TEXT PRIMARY KEY,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+ indiaCacheTableReady=true;
+}
+async function readIndiaCache(db,sym){
+ const mem=indiaVendorCache.get(sym);
+ if(mem)return mem;
+ if(!db)return null;
+ try{
+  const row=await withDeadline((async()=>{
+   await ensureIndiaCacheTable(db);
+   return db.prepare(`SELECT payload_json FROM india_company_cache WHERE symbol=?`)
+    .bind(sym).first();})(),500,null);
+  if(!row?.payload_json)return null;
+  const payload=JSON.parse(row.payload_json);
+  if(payload?.fin?.revenue?.length){indiaVendorCache.set(sym,payload);return payload;}
+ }catch(e){/* cache is best effort */}
+ return null;
+}
+async function writeIndiaCache(db,sym,payload){
+ indiaVendorCache.set(sym,payload);
+ if(!db)return;
+ try{
+  const json=JSON.stringify(payload);
+  if(json.length>524288)return;
+  await ensureIndiaCacheTable(db);
+  await db.prepare(`INSERT INTO india_company_cache(symbol,payload_json,updated_at)
+   VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET
+   payload_json=excluded.payload_json,updated_at=excluded.updated_at`)
+   .bind(sym,json,Date.now()).run();
+ }catch(e){/* cache is best effort */}
 }
 export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  const sym=symbol.toUpperCase();
@@ -1433,7 +1519,7 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
   if(entry?.fin?.revenue?.length){
    const chart=await fetchJsonWithTimeout(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
-    {headers:{'user-agent':'Mozilla/5.0'}},opts.priceTimeoutMs||800).catch(()=>null);
+    {headers:{'user-agent':YAHOO_UA}},opts.priceTimeoutMs||800).catch(()=>null);
    const meta=chart?.chart?.result?.[0]?.meta||{};
    const fin=structuredClone(entry.fin);
    fin.bseCode=entry.scrip;
@@ -1453,61 +1539,95 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
     filings,staticData:true};
   }
  }
- // Annual reports load in parallel with the vendor summary. The response
- // waits at most ANNUAL_REPORT_RESPONSE_BUDGET_MS from request start for
- // them; after that the labelled vendor summary returns and the bounded
- // background parse continues into the D1 cache for the next load.
- const holder={};
- const annualPromise=indiaAnnualReports(sym,holder,{db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic}).catch(()=>[]);
- const [chart,{crumb,cookie}]=await Promise.all([
-  fetchJsonWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
-   {headers:{'user-agent':'Mozilla/5.0'}},4000),
-  withDeadline(yahooCrumb(),4500,{crumb:'',cookie:''})]);
- const meta=chart?.chart?.result?.[0]?.meta||{};
- const mods='incomeStatementHistory,balanceSheetHistory,cashflowStatementHistory,price,assetProfile,defaultKeyStatistics,financialData,summaryDetail';
- let qs=null,fin=null;
- for(let attempt=0;attempt<2;attempt++){
-  qs=await fetchJsonWithTimeout(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${mods}&crumb=${encodeURIComponent(crumb)}`,
-   {headers:{'user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})}},6000);
+ // Non-embedded India: vendor summary first, inside a hard 1.9s budget.
+ // The annual report is never waited on: it starts only after the vendor
+ // response is ready, runs in the background via waitUntil, and caches
+ // (D1 + memory) so the next load merges it instantly.
+ const budgetMs=opts.responseBudgetMs||INDIA_VENDOR_RESPONSE_BUDGET_MS;
+ const deadline=started+budgetMs;
+ const cached=await readIndiaCache(env?.DB||null,sym);
+ const cacheFresh=cached&&Date.now()-(cached.vendorAt||0)<INDIA_CACHE_FRESH_MS;
+ let fin=null,name=sym,exchange=sym.endsWith('.BO')?'BSE':'NSE',
+  price=null,priceSource='Yahoo Finance delayed quote',usedCache=false;
+ const chartPromise=fetchJsonWithTimeout(
+  `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+  {headers:{'user-agent':YAHOO_UA}},Math.min(800,Math.max(150,deadline-Date.now()))).catch(()=>null);
+ if(cacheFresh){
+  fin=structuredClone(cached.fin);name=cached.name||sym;
+  exchange=cached.exchange||exchange;usedCache=true;
+ }else{
+  const qs=await fetchIndiaQuoteSummary(sym,deadline-100);
   let fx=1;
   const fc=qs?.quoteSummary?.result?.[0]?.financialData?.financialCurrency;
-  if(fc&&fc!=='INR'){
-   const fxChart=await fetchJsonWithTimeout(`https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
-    {headers:{'user-agent':'Mozilla/5.0'}},3000);
+  if(fc&&fc!=='INR'&&deadline-Date.now()>400){
+   const fxChart=await fetchJsonWithTimeout(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${fc}INR=X?range=5d&interval=1d`,
+    {headers:{'user-agent':YAHOO_UA}},Math.min(600,deadline-Date.now()-50)).catch(()=>null);
    fx=fxChart?.chart?.result?.[0]?.meta?.regularMarketPrice||1;
   }
-  fin=buildIndiaFinancials(qs,sym,fx);
-  if(fin.revenue.length&&fin.shares)break;
-  if(Date.now()-started>7000)break; // never let vendor retries hang the load
+  const built=qs?buildIndiaFinancials(qs,sym,fx):null;
+  if(built?.revenue?.length){
+   fin=built;
+   const q=qs.quoteSummary.result[0];
+   name=q.price?.longName||q.price?.shortName||sym;
+   price=q.price?.regularMarketPrice?.raw||null;
+   const payload={name,exchange,priceSnapshot:price,fin:structuredClone(fin),
+    annualReports:cached?.annualReports||[],vendorAt:Date.now()};
+   indiaVendorCache.set(sym,payload);
+   try{ctx?.waitUntil?.(writeIndiaCache(env?.DB||null,sym,payload));}catch(e){}
+  }else if(cached?.fin?.revenue?.length){
+   // Yahoo slow or rejecting: stale cache beats an error or a hang.
+   fin=structuredClone(cached.fin);name=cached.name||sym;
+   exchange=cached.exchange||exchange;usedCache=true;
+   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+    ' Live vendor summary did not return within the response budget, so the cached summary is shown.';
+  }
  }
- if(!fin.revenue.length){
-  try{ctx?.waitUntil?.(annualPromise);}catch(e){}
+ if(!fin?.revenue?.length)
   throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
- }
- // Company published annual reports from BSE: parse consolidated
- // statements and override the vendor summary where they cross-check.
+ const chart=await withDeadline(chartPromise,Math.max(50,deadline-Date.now()),null);
+ const meta=chart?.chart?.result?.[0]?.meta||{};
+ if(meta.longName||meta.shortName)name=meta.longName||meta.shortName;
+ if(meta.fullExchangeName)exchange=meta.fullExchangeName;
+ if(meta.regularMarketPrice)price=meta.regularMarketPrice;
+ if(!price&&cached?.priceSnapshot){price=cached.priceSnapshot;
+  priceSource='Cached price (live quote timed out)';}
+ // Merge annual reports already cached from a previous background parse.
  const filings=[];
- const waitMs=(opts.responseBudgetMs||ANNUAL_REPORT_RESPONSE_BUDGET_MS)-(Date.now()-started);
- const reports=waitMs>50?await withDeadline(annualPromise,waitMs):TIMEOUT;
- if(reports===TIMEOUT){
+ const cachedReports=cached?.annualReports||[];
+ if(cachedReports.length){
+  mergeAnnualReports(fin,structuredClone(cachedReports));
+  for(const r of cachedReports)filings.push({
+   form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
+   filed:r.filed,accession:r.scrip,url:r.url});
+ }else{
+  // Background only: discovery + PDF parse after the vendor response,
+  // bounded work budget, result cached for the next load.
+  const holder={};
+  const annualPromise=indiaAnnualReports(sym,holder,
+   {db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic})
+   .then(async reports=>{
+    if(reports?.length){
+     const basePayload=indiaVendorCache.get(sym)||cached||
+      {name,exchange,priceSnapshot:price,fin:structuredClone(fin),vendorAt:Date.now()};
+     await writeIndiaCache(env?.DB||null,sym,
+      {...basePayload,annualReports:reports});
+    }
+    return reports;
+   }).catch(()=>[]);
   try{ctx?.waitUntil?.(annualPromise);}catch(e){}
   fin.annualReportPending=true;
   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
-   ' The company annual report did not finish loading within the response budget, so the vendor summary is shown for this load; the parsed report is cached for the next load if parsing succeeds.';
- }else if(reports.length){
-  if(holder.bseCode)fin.bseCode=holder.bseCode;
-  mergeAnnualReports(fin,reports);
-  for(const r of reports)filings.push({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
-   filed:r.filed,accession:r.scrip,url:r.url});
+   ' The vendor summary is shown first; the company annual report is loading in the background and will be cached for the next load if parsing succeeds.';
  }
- return{name:meta.longName||meta.shortName||sym,ticker:sym,cik:null,sic:'',
-  exchange:meta.fullExchangeName||(sym.endsWith('.BO')?'BSE':'NSE'),
-  ...fin,price:meta.regularMarketPrice||null,priceSource:'Yahoo Finance delayed quote',filings};
+ return{name,ticker:sym,cik:null,sic:'',exchange,...fin,price,priceSource,
+  filings,...(usedCache?{vendorCached:true}:{})};
 }
 async function indiaSearch(q){
+ yahooCrumb().catch(()=>{}); // warm crumb cache while the user picks a result
  try{
   const d=await fetchJsonWithTimeout('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
-   {headers:{'user-agent':'Mozilla/5.0'}},4000);
+   {headers:{'user-agent':YAHOO_UA}},2000);
   if(!d)return[];
   return(d.quotes||[]).filter(x=>['NSI','BSE'].includes(x.exchange)&&x.quoteType==='EQUITY')
    .map(x=>({ticker:x.symbol,name:x.longname||x.shortname,cik:null,market:'IN',
