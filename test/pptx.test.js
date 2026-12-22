@@ -58,6 +58,20 @@ for(const audience of['sell','buy']){
   assert.match(all,/<a:tcPr[^>]*><a:lnB>/,'tcPr borders must come before fill');
   assert.ok(!/<a:tcPr[^>]*><a:solidFill>/.test(all),'no fill before lnB in tcPr');
   assert.ok(!all.includes('\u2014'),'no em dash in PPTX');assert.ok(!/front page/i.test(all),'no literal Front page in PPTX');
+  // PowerPoint corruption regression (AAPL buy-side, 22 Dec 2026): the buy
+  // deck stamped algn="c" on every slide. DrawingML alignment enumeration is
+  // l/ctr/r/just/justLow/dist/thaiDist; PowerPoint blanks slides with an
+  // invalid enum, LibreOffice tolerates it. Guard every enum/number emitted.
+  assert.ok(!all.includes('algn="c"'),'algn must be ctr, never c');
+  for(const m of all.matchAll(/algn="([^"]+)"/g))
+   assert.ok(['l','ctr','r','just','justLow','dist','thaiDist'].includes(m[1]),'invalid algn '+m[1]);
+  for(const m of all.matchAll(/anchor="([^"]+)"/g))
+   assert.ok(['t','ctr','b','dist','just'].includes(m[1]),'invalid anchor '+m[1]);
+  for(const m of all.matchAll(/<a:ext cx="(-?\d+)" cy="(-?\d+)"/g))
+   assert.ok(+m[1]>=0&&+m[2]>=0,'negative shape extent');
+  assert.ok(!/<a:t>\s*<\/a:t>/.test(all),'no empty text runs');
+  assert.ok(!/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/.test(all),'no XML-invalid characters');
+  assert.match(files.get('ppt/presentation.xml'),/<p:sldSz cx="12192000" cy="6858000" type="screen16x9"\/>/);
   assert.match(files.get('ppt/slides/slide1.xml'),/AMAZON COM INC \(AMZN\)/);
   assert.match(files.get('ppt/slides/slide4.xml'),audience==='buy'?/Scenario values/:/Football field/);
   assert.match(files.get('ppt/slides/slide5.xml'),/WACC/);
