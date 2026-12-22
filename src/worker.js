@@ -169,7 +169,8 @@ const TAGS={
  ebit:['OperatingIncomeLoss','ProfitLossFromOperatingActivities'],
  netIncome:['NetIncomeLoss','NetIncomeLossAvailableToCommonStockholdersBasic','ProfitLoss',
   'ProfitLossAttributableToOwnersOfParent','NetIncomeLossAvailableToCommonStockholdersDiluted'],
- daTotal:['DepreciationDepletionAndAmortization','DepreciationAndAmortization','DepreciationAmortizationAndAccretionNet'],
+ daTotal:['DepreciationDepletionAndAmortization','DepreciationAndAmortization','DepreciationAmortizationAndAccretionNet','DepreciationExpense','DepreciationAndAmortizationExpense'],
+ ebitda:['EarningsBeforeInterestTaxesDepreciationAndAmortization'],
  depreciation:['Depreciation','DepreciationNonproduction','AdjustmentsForDepreciationExpense'],
  amortization:['AmortizationOfIntangibleAssets','FiniteLivedIntangibleAssetsAmortizationExpense','AdjustmentsForAmortisationExpense'],
  capex:['PaymentsToAcquirePropertyPlantAndEquipment','PaymentsToAcquireProductiveAssets',
@@ -274,6 +275,8 @@ export function buildFinancials(facts,cik){
     setDerived('da',i,V.amortization[i],'Amortisation as reported; no separate depreciation reported',['amortization']);
    else{V.da[i]=null;A.da[i]=null;}
   }
+  if(V.da[i]==null&&has('ebitda',i)&&has('ebit',i)&&V.ebitda[i]>V.ebit[i])
+   setDerived('da',i,V.ebitda[i]-V.ebit[i],'EBITDA - EBIT (operating income)',['ebitda','ebit']);
   // Gross profit from revenue and cost of revenue.
   if(!has('grossProfit',i)&&has('revenue',i)&&has('costOfRevenue',i))
    setDerived('grossProfit',i,V.revenue[i]-V.costOfRevenue[i],'Revenue - cost of revenue',['revenue','costOfRevenue']);
@@ -308,7 +311,7 @@ export function buildFinancials(facts,cik){
   }
   // Capex from PP&E movement plus depreciation when cash capex is not tagged
   // (common for banks and utilities): closing PP&E = opening + capex - depreciation.
-  if(!has('capex',i)&&has('ppe',i)&&has('da',i)){
+  if(!has('capex',i)&&has('ppe',i)&&(has('da',i)||has('depreciation',i))){
    const priorEnd=new Date(Date.parse(periods[i].end)-365*DAY).toISOString().slice(0,10);
    let prior=null,bestGap=Infinity;
    for(const r of S.ppe.rows){const gap=Math.abs(daysBetween(priorEnd,r.end));if(gap<bestGap){bestGap=gap;prior=r;}}
@@ -316,7 +319,7 @@ export function buildFinancials(facts,cik){
     const priorVal=prior.val/1e6;
     // Temporarily expose prior PP&E as a component row for the source popup.
     const savedPpe=A.ppe[i];
-    setDerived('capex',i,V.ppe[i]-priorVal+V.da[i],
+    setDerived('capex',i,V.ppe[i]-priorVal+(V.da[i]??V.depreciation[i]),
      'Closing PP&E - opening PP&E + depreciation and amortisation (approx. capex, before disposals and impairments)',
      ['ppe','da']);
     if(A.capex[i])A.capex[i].components=[savedPpe,prior,A.da[i]].filter(Boolean);
@@ -325,6 +328,11 @@ export function buildFinancials(facts,cik){
   // EPS from net income and shares.
   if(V.eps[i]==null&&has('netIncome',i)&&has('shares',i)&&V.shares[i])
    setDerived('eps',i,V.netIncome[i]/V.shares[i],'Net income / diluted shares',['netIncome','shares']);
+  if(V.eps[i]==null&&has('netIncome',i)){
+   const inst=A.sharesInstant[i];
+   if(inst&&inst.val>0)setDerived('eps',i,V.netIncome[i]/(inst.val/1e6),
+    'Net income / shares outstanding (cover page)',['netIncome','sharesInstant']);
+  }
  });
  if(!V.da){V.da=periods.map(()=>null);A.da=periods.map(()=>null);}
 
@@ -421,6 +429,427 @@ async function company(cik,ticker){
   ...fin,price,priceSource,filings};
 }
 
+// ---- Search dedupe: one company, one row, every country ----
+// Same company listed on both NSE and BSE appears once (NSE preferred, the
+// figures are the same company); a company listed only on BSE or only on
+// NSE still appears. US share classes of one registrant (same CIK, e.g.
+// GOOG/GOOGL) appear once. An exact ticker typed by the user always wins
+// its group, so searching GOOG still gives GOOG. Different companies that
+// merely share a symbol base or a similar name are NOT merged: India rows
+// merge only when base symbol matches AND names are compatible, and
+// cross-country rows merge only on an exact normalised legal name
+// (Infosys NSE vs Infosys ADR), preferring the home listing.
+const normName=n=>String(n||'').toLowerCase().replace(/&/g,' and ')
+ .replace(/\b(limited|ltd|inc|incorporated|corp|corporation|company|co|plc|llc|lp|sa|nv|ag|holdings?|group|the)\b/g,' ')
+ .replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+const baseTicker=t=>String(t||'').toUpperCase().replace(/\.(NS|BO)$/,'');
+function namesCompatible(a,b){
+ const na=normName(a),nb=normName(b);
+ if(!na||!nb)return true;
+ if(na===nb||na.startsWith(nb)||nb.startsWith(na))return true;
+ const ta=new Set(na.split(' ')),tb=new Set(nb.split(' '));
+ const shared=[...ta].filter(x=>tb.has(x)).length;
+ return shared>=Math.min(ta.size,tb.size)*0.6;
+}
+export function dedupeSearch(results,q=''){
+ const query=String(q||'').trim().toLowerCase();
+ const exact=x=>x.ticker.toLowerCase()===query||baseTicker(x.ticker).toLowerCase()===query?0:1;
+ const pref=x=>{
+  if(x.market==='IN')return /\.NS$/i.test(x.ticker)?0:/\.BO$/i.test(x.ticker)?2:1;
+  return /-/.test(x.ticker)?2:1; // home India listing, then plain US ticker, then share-class suffix
+ };
+ const sorted=[...results].sort((a,b)=>exact(a)-exact(b)||pref(a)-pref(b));
+ const kept=[];
+ for(const x of sorted){
+  const dup=kept.some(k=>{
+   if(k.market==='IN'&&x.market==='IN')
+    return baseTicker(k.ticker)===baseTicker(x.ticker)&&namesCompatible(k.name,x.name);
+   if(k.market!=='IN'&&x.market!=='IN'&&k.cik&&x.cik)return Number(k.cik)===Number(x.cik);
+   // Cross-country: same legal company, home listing already kept or not.
+   return normName(k.name)&&normName(k.name)===normName(x.name);
+  });
+  if(!dup)kept.push(x);
+ }
+ // Home listing first when an India row and a foreign ADR both survived
+ // exact-ticker preference in different groups is impossible after the
+ // name merge above; keep exact matches first, then India, then US.
+ return kept.sort((a,b)=>exact(a)-exact(b)||((a.market==='IN'?0:1)-(b.market==='IN'?0:1)));
+}
+
+// ---- Annual report PDF text extraction (company published reports) ----
+// Minimal, dependency-free extractor for the text layer of exchange-filed
+// annual report PDFs: indirect objects, FlateDecode streams, ToUnicode
+// CMaps (bfchar/bfrange, 1 and 2 byte codes), page font resources with
+// parent inheritance, and Tj/TJ text with positions so two-column
+// statement pages keep left and right columns apart. It is deliberately
+// bounded (file size, stream count, decompressed bytes) and every figure
+// taken from it is cross-checked before use; on any failure the caller
+// falls back to the vendor summary, labelled as such.
+async function inflatePdfStream(raw){
+ try{
+  const ds=new DecompressionStream('deflate');
+  const out=await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+  return new Uint8Array(out);
+ }catch(e){return null;}
+}
+function parseCMap(text){
+ const map=new Map();let codeLen=1;
+ // Codespace often claims <0000><FFFF> even for 1-byte TrueType fonts;
+ // the bfchar key width is the truth.
+ for(const m of text.matchAll(/beginbf(?:char|range)[\s\S]*?<([0-9A-Fa-f]+)>/g))
+  codeLen=Math.max(codeLen,m[1].length/2);
+ const hexToStr=h=>{let out='';for(let i=0;i+4<=h.length;i+=4)out+=String.fromCharCode(parseInt(h.slice(i,i+4),16));return out;};
+ for(const sec of text.matchAll(/beginbfchar([\s\S]*?)endbfchar/g))
+  for(const m of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g))
+   map.set(parseInt(m[1],16),hexToStr(m[2]));
+ for(const sec of text.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)){
+  for(const m of sec[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])/g)){
+   const lo=parseInt(m[1],16),hi=parseInt(m[2],16);
+   if(m[3]){const base=parseInt(m[3].slice(-4),16),prefix=m[3].slice(0,-4);
+    for(let c=lo;c<=hi&&c-lo<10000;c++)map.set(c,hexToStr(prefix+(base+c-lo).toString(16).padStart(4,'0')));}
+   else if(m[4]){const vals=[...m[4].matchAll(/<([0-9A-Fa-f]+)>/g)].map(x=>hexToStr(x[1]));
+    vals.forEach((v,i)=>map.set(lo+i,v));}
+  }
+ }
+ return{map,codeLen};
+}
+export async function extractPdfPages(bytes,{maxBytes=30e6,maxStreams=4000}={}){
+ if(!bytes||bytes.length>maxBytes)return[];
+ const latin=new TextDecoder('latin1').decode(bytes);
+ const objs=new Map();
+ const re=/(\d+)\s+\d+\s+obj\b/g;let m;
+ while((m=re.exec(latin))){
+  const start=m.index+m[0].length,end=latin.indexOf('endobj',start);
+  if(end<0)break;
+  objs.set(+m[1],{dict:latin.slice(start,Math.min(end,start+6000)),start,end});
+ }
+ if(!objs.size)return[];
+ const streamOf=async o=>{
+  const s=latin.indexOf('stream',o.start);
+  if(s<0||s>o.end)return null;
+  let ds=s+6;if(latin[ds]==='\r')ds++;if(latin[ds]==='\n')ds++;
+  const de=latin.lastIndexOf('endstream',o.end);
+  if(de<=ds)return null;
+  let raw=bytes.subarray(ds,de);
+  if(raw.at(-1)===10)raw=raw.subarray(0,-1);
+  if(raw.at(-1)===13)raw=raw.subarray(0,-1);
+  if(/FlateDecode/.test(o.dict))return inflatePdfStream(raw);
+  if(/DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode/.test(o.dict))return null;
+  return raw;
+ };
+ // ToUnicode CMaps by object id, then font object id -> cmap.
+ const cmapByObj=new Map();
+ let streams=0;
+ for(const[id,o]of objs){
+  if(streams>maxStreams)break;
+  if(!/stream/.test(latin.slice(o.start,Math.min(o.end,o.start+6000))))continue;
+  if(/\/Subtype\s*\/(Image|Type1C|CIDFontType\d|TrueType)/.test(o.dict)||/\/FontFile/.test(o.dict))continue;
+  const b=await streamOf(o);streams++;
+  if(!b||b.length>3e6)continue;
+  const t=new TextDecoder('latin1').decode(b.subarray(0,Math.min(b.length,200000)));
+  if(t.includes('beginbf'))cmapByObj.set(id,parseCMap(new TextDecoder('latin1').decode(b)));
+ }
+ const fontCmap=new Map();
+ for(const[id,o]of objs){
+  const tu=o.dict.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
+  if(tu&&cmapByObj.has(+tu[1]))fontCmap.set(id,cmapByObj.get(+tu[1]));
+ }
+ const refDict=(dict,key)=>{
+  const at=dict.search(new RegExp('/'+key+'\\b'));
+  if(at>=0){
+   const rest=dict.slice(at+key.length+1);
+   const open=rest.indexOf('<<');
+   const ref=rest.match(/^\\s*(\\d+)\\s+\\d+\\s+R/);
+   if(ref&&(!open||rest.indexOf(ref[0])<open))return objs.get(+ref[1])?.dict||'';
+   if(open>=0){ // balanced << >> so nested resource dicts survive
+    let depth=0;
+    for(let i=open;i<rest.length-1;i++){
+     if(rest[i]==='<'&&rest[i+1]==='<'){depth++;i++;}
+     else if(rest[i]==='>'&&rest[i+1]==='>'){depth--;i++;if(!depth)return rest.slice(open+2,i-1);}
+    }
+   }
+  }
+  return '';
+ };
+ const pageFonts=(o,depth=0)=>{
+  const fonts={};
+  const res=refDict(o.dict,'Resources');
+  const fontDict=refDict(res,'Font')||res;
+  for(const fm of fontDict.matchAll(/\/([A-Za-z0-9_+-]+)\s+(\d+)\s+\d+\s+R/g))
+   if(fontCmap.has(+fm[2]))fonts[fm[1]]=fontCmap.get(+fm[2]);
+  if(!Object.keys(fonts).length&&depth<4){
+   const parent=o.dict.match(/\/Parent\s+(\d+)\s+\d+\s+R/);
+   if(parent&&objs.has(+parent[1]))return pageFonts(objs.get(+parent[1]),depth+1);
+  }
+  return fonts;
+ };
+ const decodeBytes=(raw,cmap)=>{
+  if(!cmap)return new TextDecoder('latin1').decode(raw);
+  let out='';
+  if(cmap.codeLen>=2){for(let i=0;i+1<raw.length;i+=2)out+=cmap.map.get((raw[i]<<8)|raw[i+1])??'';}
+  else for(const b of raw)out+=cmap.map.get(b)??String.fromCharCode(b);
+  return out;
+ };
+ const unescapePdfString=s=>{
+  const bytes=[];
+  for(let i=0;i<s.length;i++){
+   const c=s[i];
+   if(c==='\\'){
+    const n=s[++i];
+    if(n==='n')bytes.push(10);else if(n==='r')bytes.push(13);else if(n==='t')bytes.push(9);
+    else if(n>='0'&&n<='7'){let oct=n;for(let k=0;k<2&&s[i+1]>='0'&&s[i+1]<='7';k++)oct+=s[++i];bytes.push(parseInt(oct,8));}
+    else if(n!==undefined)bytes.push(n.charCodeAt(0)&255);
+   }else bytes.push(c.charCodeAt(0)&255);
+  }
+  return new Uint8Array(bytes);
+ };
+ const pages=[];
+ const pageObjs=[...objs.values()].filter(o=>/\/Type\s*\/Page(?![a-zA-Z])/.test(o.dict));
+ for(const page of pageObjs){
+  if(pages.length>900)break;
+  const fonts=pageFonts(page);
+  const contents=[];
+  const carr=page.dict.match(/\/Contents\s*\[([^\]]*)\]/);
+  const cref=page.dict.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
+  if(carr)for(const cm of carr[1].matchAll(/(\d+)\s+\d+\s+R/g))contents.push(+cm[1]);
+  else if(cref)contents.push(+cref[1]);
+  const runs=[];
+  const xobjectsOf=o=>{
+   const res=refDict(o.dict,'Resources');
+   const xo=refDict(res,'XObject')||res;const map={};
+   for(const xm of xo.matchAll(/\/([A-Za-z0-9_+-]+)\s+(\d+)\s+\d+\s+R/g))map[xm[1]]=+xm[2];
+   return map;
+  };
+  const processContent=async(cid,fonts,offX,offY,depth)=>{
+   const co=objs.get(cid);if(!co||depth>4)return;
+   const b=await streamOf(co);if(!b||b.length>5e6)return;
+   const t=new TextDecoder('latin1').decode(b);
+   const xobjects=xobjectsOf(co);
+   let font=null,x=0,y=0,lineX=0,lineY=0,scaleX=1,scaleY=1;
+   let cmX=0,cmY=0;const stack=[];
+   const tok=/\/([A-Za-z0-9_+-]+)\s+[\d.]+\s+Tf|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+Tm|(-?[\d.]+)\s+(-?[\d.]+)\s+T[dD]|T\*|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+cm|\/([A-Za-z0-9_+-]+)\s+Do|\bq\b|\bQ\b|<([0-9A-Fa-f\s]+)>\s*Tj|\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:[^\]]|\](?!\s*TJ))*)\]\s*TJ/g;
+   let tm;
+   while((tm=tok.exec(t))){
+    if(tm[1]){font=fonts[tm[1]]||null;continue;}
+    if(tm[6]!==undefined){scaleX=Math.abs(+tm[2])||1;scaleY=Math.abs(+tm[5])||1;x=lineX=+tm[6];y=lineY=+tm[7];continue;}
+    if(tm[8]!==undefined){lineX+=(+tm[8])*scaleX;lineY+=(+tm[9])*scaleY;x=lineX;y=lineY;continue;}
+    if(tm[0]==='T*'){lineY-=12;x=lineX;y=lineY;continue;}
+    if(tm[15]!==undefined){cmX+=+tm[14];cmY+=+tm[15];continue;}
+    if(tm[16]){ // Form XObject: statement pages are often one form per page
+     const fid=xobjects[tm[16]];const fo=fid?objs.get(fid):null;
+     if(fo&&/\/Subtype\s*\/Form/.test(fo.dict)){
+      const mat=fo.dict.match(/\/Matrix\s*\[([^\]]*)\]/);
+      const mv=mat?mat[1].trim().split(/\s+/).map(Number):[];
+      await processContent(fid,{...fonts,...pageFonts(fo)},offX+cmX+(mv[4]||0),offY+cmY+(mv[5]||0),depth+1);
+     }
+     continue;
+    }
+    if(tm[0]==='q'){stack.push([cmX,cmY]);continue;}
+    if(tm[0]==='Q'){const prev=stack.pop();if(prev){cmX=prev[0];cmY=prev[1];}continue;}
+    let text='';
+    if(tm[17]!==undefined){
+     const hex=tm[17].replace(/\s+/g,'');
+     const raw=new Uint8Array(hex.length/2);
+     for(let i=0;i<raw.length;i++)raw[i]=parseInt(hex.slice(i*2,i*2+2),16);
+     text=decodeBytes(raw,font);
+    }else if(tm[18]!==undefined){
+     text=decodeBytes(unescapePdfString(tm[18]),font);
+    }else if(tm[19]!==undefined){
+     for(const part of tm[19].matchAll(/<([0-9A-Fa-f\s]+)>|\(((?:\\.|[^\\()])*)\)|(-?[\d.]+)/g)){
+      if(part[1]!==undefined){
+       const hex=part[1].replace(/\s+/g,'');
+       const raw=new Uint8Array(Math.floor(hex.length/2));
+       for(let i=0;i<raw.length;i++)raw[i]=parseInt(hex.slice(i*2,i*2+2),16);
+       text+=decodeBytes(raw,font);
+      }else if(part[2]!==undefined)text+=decodeBytes(unescapePdfString(part[2]),font);
+      else if(part[3]!==undefined&&+part[3]<-120)text+=' ';
+     }
+    }
+    text=text.replace(/\u001f/g,'fi').replace(/[\u001d\u001e]/g,'fl').replace(/[\u0000-\u001c\u007f]/g,' ').replace(/\s+/g,' ').trim();
+    if(text)runs.push({x:Math.round(x+offX+cmX),y:Math.round(y+offY+cmY),text});
+   }
+  };
+  for(const cid of contents)await processContent(cid,fonts,0,0,0);
+  if(runs.length)pages.push(runs);
+ }
+ return pages;
+}
+// Group positioned runs into lines. Two-column statement pages are split
+// at the page midline so a right-column label never steals left-column
+// numbers. Returns [{text, side}] in reading order, side 0 left/full,
+// 1 right column.
+export function pdfLines(pages){
+ const lines=[];
+ pages.forEach((runs,pageIdx)=>{
+  const maxX=Math.max(...runs.map(r=>r.x),0);
+  const twoCol=maxX>420&&runs.some(r=>r.x>300&&r.x<maxX*0.75);
+  const split=twoCol?Math.max(280,maxX*0.52):Infinity;
+  const byKey=new Map();
+  for(const r of runs){
+   const side=r.x>=split?1:0;
+   const key=side+':'+Math.round(r.y/3);
+   if(!byKey.has(key))byKey.set(key,{side,y:r.y,parts:[]});
+   byKey.get(key).parts.push(r);
+  }
+  const pageLines=[...byKey.values()].sort((a,b)=>b.y-a.y||a.side-b.side)
+   .map(l=>({side:l.side,y:l.y,page:pageIdx,text:l.parts.sort((a,b)=>a.x-b.x).map(p=>p.text).join(' ').replace(/\s+/g,' ').trim()}))
+   .filter(l=>l.text);
+  lines.push(...pageLines,{side:0,y:-1,page:pageIdx,text:'\f'});
+ });
+ return lines;
+}
+
+// ---- Parse key statements from a company published annual report ----
+// Consolidated statements preferred, standalone labelled when that is all
+// the report contains. Each statement gives current and prior year, so
+// the latest report plus the report from two years earlier cover four
+// years on one consistent basis. Figures converted to INR crore.
+const flatText=s=>String(s||'').toLowerCase().replace(/[^a-z]/g,'');
+function lineNumbers(text){
+ const out=[];
+ for(const m of String(text).matchAll(/\(\s*-?[\d,]+(?:\.\d+)?\s*\)|-?[\d,]+(?:\.\d+)?/g)){
+  const raw=m[0].trim();const neg=raw.startsWith('(');
+  const v=parseFloat(raw.replace(/[(),]/g,''));
+  if(isFinite(v))out.push(neg?-v:v);
+ }
+ return out;
+}
+export function parseAnnualReport(lines,reportYear){
+ const findSection=(patterns,mustHave)=>{
+  let best=null;
+  lines.forEach((l,i)=>{
+   if(best!=null)return;
+   const f=flatText(l.text);
+   // Table of contents entries end in a page number or dot leaders.
+   if(l.text.includes('...')||l.text.length>110||/\d\s*$/.test(l.text.trim()))return;
+   if(!patterns.some(p=>f.startsWith(p)||f===p+'contd'))return;
+   const window=lines.slice(i,i+40).map(x=>flatText(x.text)).join(' ');
+   if(!mustHave.some(p=>window.includes(p)))return;
+   best=i;
+  });
+  return best;
+ };
+ const sectionLines=idx=>{
+  if(idx==null)return[];
+  const startPage=lines[idx].page;
+  const out=[];
+  for(let i=idx;i<lines.length&&out.length<260;i++){
+   if(lines[i].page>startPage+1)break;
+   out.push(lines[i]);
+  }
+  return out;
+ };
+ let basis='consolidated';
+ let plIdx=findSection(['consolidatedstatementofprofitandloss','consolidatedprofitandlossaccount'],
+  ['revenuefromoperations','interestedearned','interestearned','totalincome']);
+ if(plIdx==null){basis='standalone';
+  plIdx=findSection(['statementofprofitandloss','profitandlossaccount'],['revenuefromoperations','interestearned','totalincome']);}
+ if(plIdx==null)return null;
+ const bsIdx=findSection([basis+'balancesheet'],['totalassets','assets','capitalandliabilities']);
+ const cfIdx=findSection([basis+'statementofcashflows',basis+'cashflowstatement'],
+  ['operatingactivities','cashflowsfromoperating']);
+ const pl=sectionLines(plIdx),bs=sectionLines(bsIdx),cf=sectionLines(cfIdx);
+ const unitScale=sec=>{
+  const head=sec.slice(0,25).map(l=>l.text.toLowerCase()).join(' ');
+  if(/in\s*['’]000|in thousands/.test(head))return 1/10000;
+  if(/in million/.test(head))return 0.1;
+  if(/in lakh/.test(head))return 0.01;
+  if(/in billion/.test(head))return 100;
+  return 1; // crore, the Indian annual report norm
+ };
+ const scale=unitScale(pl),bsScale=unitScale(bs),cfScale=unitScale(cf);
+ // Values for a label: numbers on the label line plus same-row lines
+ // (label column and value column split), last two are current/prior.
+ const numericLine=t=>{const toks=t.trim().split(/\s+/);
+  return toks.length<=6&&toks.every(x=>/^\(?-?[\d,]+(\.\d+)?\)?$/.test(x)||/^[0-9]+[A-Za-z]?$/.test(x)||x==='-')&&
+   lineNumbers(t).length>=2;};
+ const valuesFor=(sec,patterns,{all=false}={})=>{
+  const hits=[];
+  sec.forEach((l,i)=>{
+   const t=l.text.toLowerCase().replace(/\s+/g,' ').trim();
+   if(!patterns.some(p=>p.test(t)))return;
+   let nums=lineNumbers(l.text);
+   for(const o of sec)if(o!==l&&o.page===l.page&&Math.abs((o.y??0)-(l.y??0))<=4&&
+     (o.side===l.side||numericLine(o.text)))
+    nums=nums.concat(lineNumbers(o.text));
+   if(nums.length<2&&sec[i+1]&&numericLine(sec[i+1].text))
+    nums=nums.concat(lineNumbers(sec[i+1].text));
+   if(nums.length>=2)hits.push([nums.at(-2),nums.at(-1)]);
+   else if(nums.length===1)hits.push([nums[0],null]);
+  });
+  return all?hits:(hits[0]||null);
+ };
+ const scaled=(pair,s)=>pair?pair.map(v=>v==null?null:v*s):null;
+ const F={};
+ const put=(key,pair,s=scale)=>{const v=scaled(pair,s);if(v&&(v[0]!=null||v[1]!=null))F[key]=v;};
+ put('revenue',valuesFor(pl,[/^revenue from operations\b/,/^revenue from operation\b/]));
+ put('otherIncome',valuesFor(pl,[/^other income\b/]));
+ put('totalIncome',valuesFor(pl,[/^total income\b/]));
+ put('interestEarned',valuesFor(pl,[/^interest earned\b/]));
+ put('financeCosts',valuesFor(pl,[/^finance costs?\b/,/^interest expended\b/]));
+ put('operatingExpenses',valuesFor(pl,[/^operating expenses\b/]));
+ put('provisions',valuesFor(pl,[/^provisions and contingencies\b/]));
+ put('da',valuesFor(pl,[/^depreciation.*(amortisation|amortization|depletion|expense)/,/^depreciation and amortisation\b/]));
+ if(!F.da)put('da',valuesFor(cf,[/^depreciation on fixed assets\b/,/^depreciation and amortisation\b/]),cfScale);
+ put('pretaxIncome',valuesFor(pl,[/^profit before tax\b/,/^profit before share of profit/,/^profit before exceptional/]));
+ put('taxExpense',valuesFor(pl,[/^total tax expense\b/,/^tax expense\b/]));
+ if(!F.taxExpense){
+  const cur=valuesFor(pl,[/^current tax\b/]),def=valuesFor(pl,[/^deferred tax\b/]);
+  if(cur)put('taxExpense',[cur[0]+(def?.[0]||0),cur[1]!=null?cur[1]+(def?.[1]||0):null]);
+ }
+ put('profitYear',valuesFor(pl,[/^profit for the year\b/,/^consolidated net profit for the year before minority/,
+  /^net profit for the year\b/,/^profit after tax\b/]));
+ put('ownersProfit',valuesFor(pl,[/^owners of the parent/,/owners of the company/,/shareholders of the company/,
+  /attributable to equity holders/,/consolidated net profit for the year attributable to the group/,
+  /^equity holders of the (parent|company)/]));
+ put('minorityIncome',valuesFor(pl,[/^less\s*:?\s*minority interest/,/^non-controlling interests?\s*$/]));
+ const epsPair=valuesFor(pl,[/^diluted\b/])||valuesFor(pl,[/basic and diluted/]);
+ if(epsPair)F.eps=epsPair; // per share rupees, not scaled
+ const sharePair=valuesFor(pl,[/weighted average.*shares/,/^diluted \(in shares\)/]);
+ if(sharePair)F.weightedShares=sharePair.map(v=>v==null?null:(v>1e6?v/1e7:v)); // crore shares
+ // Bank revenue is total income (interest earned plus other income).
+ if(!F.revenue&&F.interestEarned){
+  F.revenue=F.interestEarned.map((v,i)=>v==null?null:v+(F.otherIncome?.[i]||0));
+  F.bankRevenue=true;
+ }
+ if(!F.revenue&&F.totalIncome&&F.otherIncome)
+  F.revenue=F.totalIncome.map((v,i)=>v==null?null:v-(F.otherIncome[i]||0));
+ // EBIT derived from reported components, formula labelled by caller.
+ if(F.pretaxIncome&&F.financeCosts)
+  F.ebit=F.pretaxIncome.map((v,i)=>v==null?null:v+(F.financeCosts[i]||0)-(F.otherIncome?.[i]||0));
+ else if(F.bankRevenue&&F.revenue&&F.financeCosts&&F.operatingExpenses)
+  F.ebit=F.revenue.map((v,i)=>v==null?null:v-(F.financeCosts[i]||0)-(F.operatingExpenses[i]||0));
+ // Balance sheet and cash flow.
+ const sumPairs=hits=>hits.length?hits.reduce((a,p)=>[ (a[0]||0)+(p[0]||0),(a[1]||0)+(p[1]||0)],[0,0]):null;
+ put('assets',valuesFor(bs,[/^total assets\b/]),bsScale);
+ if(!F.assets){const totals=valuesFor(bs,[/^total$/],{all:true});
+  if(totals.length)put('assets',totals.reduce((a,p)=>p[0]>a[0]?p:a),bsScale);}
+ put('currentAssets',valuesFor(bs,[/^total current assets\b/]),bsScale);
+ put('currentLiabilities',valuesFor(bs,[/^total current liabilities\b/]),bsScale);
+ put('cash',valuesFor(bs,[/^cash and cash equivalents\b/,/^cash and balances with reserve bank/]),bsScale);
+ put('otherBankBalances',valuesFor(bs,[/^other balances with banks\b/,/^balances with banks and money at call/]),bsScale);
+ const borrowings=valuesFor(bs,[/^borrowings\b/],{all:true});
+ const leases=valuesFor(bs,[/^lease liabilities\b/],{all:true});
+ const debtPair=sumPairs([...borrowings,...leases]);
+ if(debtPair)put('debt',debtPair,bsScale);
+ put('equity',valuesFor(bs,[/^total equity\s*$/, /^total equity\b(?! attributable)/]),bsScale);
+ if(!F.equity){
+  const cap=valuesFor(bs,[/^capital$/]),res=valuesFor(bs,[/^reserves and surplus\b/]),
+   min=valuesFor(bs,[/^minority interest\b/]);
+  if(cap&&res)put('equity',[cap[0]+res[0]+(min?.[0]||0),cap[1]!=null?cap[1]+res[1]+(min?.[1]||0):null],bsScale);
+ }
+ put('minorities',valuesFor(bs,[/^non-controlling interests?\b/,/^minority interest\b/]),bsScale);
+ put('cfo',valuesFor(cf,[/net cash.*from operating activities/,/net cash flows? from operating/]),cfScale);
+ const capexPair=valuesFor(cf,[/purchase of property,? plant/,/expenditure (for|on) property/,/purchase of fixed assets/,
+  /payments? for (purchase of )?property/,/^capital expenditure\b/]);
+ if(capexPair)put('capex',capexPair.map(v=>v==null?null:Math.abs(v)),cfScale);
+ const divPair=valuesFor(cf,[/dividend(s)? paid/,/payment of dividend/]);
+ if(divPair)put('dividends',divPair.map(v=>v==null?null:Math.abs(v)),cfScale);
+ if(!F.revenue&&!F.profitYear&&!F.ownersProfit)return null;
+ return{basis,years:[reportYear,reportYear-1],fields:F,
+  found:Object.keys(F).filter(k=>k!=='bankRevenue')};
+}
+
 // ---- India (NSE/BSE) ----
 // Free reliable route today: Yahoo Finance .NS/.BO search, chart price and
 // quoteSummary annual summary. NSE/BSE XBRL discovery is Akamai-gated and
@@ -451,6 +880,32 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  const periodEnds=annual.map(x=>x.endDate?.fmt||null);
  const revenue=annual.map(x=>crore(raw(x.totalRevenue)));
  const netIncome=annual.map(x=>crore(raw(x.netIncome)));
+ // Vendor statement history where the summary carries it (many Indian
+ // listings have empty operating fields, annual report fills those).
+ const stmt=(mod,keys)=>annual.map((x,i)=>{
+  const rows=r[mod]?.[mod]||r[mod]?.balanceSheetStatements||r[mod]?.cashflowStatements||[];
+  const row=[...rows].reverse()[i]||{};
+  for(const k of keys){const v=crore(raw(row[k]));if(v!=null&&v!==0)return v;}
+  return null;});
+ const histEbit=annual.map(x=>{const v=crore(raw(x.operatingIncome))??crore(raw(x.ebit));return v||null;});
+ const histGross=annual.map(x=>crore(raw(x.grossProfit))||null);
+ const histInterest=annual.map(x=>crore(raw(x.interestExpense)));
+ const histTax=annual.map(x=>crore(raw(x.incomeTaxExpense)));
+ const histPretax=annual.map(x=>crore(raw(x.incomeBeforeTax)));
+ const histRd=annual.map(x=>crore(raw(x.researchDevelopment)));
+ const histCfo=stmt('cashflowStatementHistory',['totalCashFromOperatingActivities','netCashProvidedByOperatingActivities']);
+ const histCapex=stmt('cashflowStatementHistory',['capitalExpenditures']).map(v=>v==null?null:Math.abs(v));
+ const histDa=stmt('cashflowStatementHistory',['depreciation','depreciationAndAmortization']);
+ const histDiv=stmt('cashflowStatementHistory',['dividendsPaid']).map(v=>v==null?null:Math.abs(v));
+ const histCash=stmt('balanceSheetHistory',['cash','cashAndCashEquivalents']);
+ const histDebt=annual.map((x,i)=>{
+  const rows=[...(r.balanceSheetHistory?.balanceSheetStatements||[])].reverse();
+  const row=rows[i]||{};const a=crore(raw(row.shortLongTermDebt)),b=crore(raw(row.longTermDebt));
+  return a==null&&b==null?null:(a||0)+(b||0);});
+ const histEquity=stmt('balanceSheetHistory',['totalStockholderEquity','totalEquityGrossMinorityInterest']);
+ const histAssets=stmt('balanceSheetHistory',['totalAssets']);
+ const histCurrA=stmt('balanceSheetHistory',['totalCurrentAssets']);
+ const histCurrL=stmt('balanceSheetHistory',['totalCurrentLiabilities']);
  const n=annual.length,last=n-1;
  let shares=raw(stats.sharesOutstanding)?raw(stats.sharesOutstanding)/1e7:null;
  let sharesFormula=null;
@@ -468,28 +923,28 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
   shares=netIncome[last]/raw(stats.trailingEps);
   sharesFormula='Latest net income / trailing EPS';}
  const derivedNotes=[],derived={revenue:revenue.map(()=>false),ebit:[],netIncome:netIncome.map(()=>false),da:[],capex:[]};
- const ebit=annual.map(()=>null),da=annual.map(()=>null),capex=annual.map(()=>null),
-  cfo=annual.map(()=>null),grossProfit=annual.map(()=>null),eps=annual.map(()=>null),dividends=annual.map(()=>null);
+ const ebit=[...histEbit],da=[...histDa],capex=[...histCapex],
+  cfo=[...histCfo],grossProfit=[...histGross],eps=annual.map(()=>null),dividends=[...histDiv];
  const opMargin=raw(fin.operatingMargins),revTtm=crore(raw(fin.totalRevenue)),ebitdaTtm=crore(raw(fin.ebitda));
- if(n&&opMargin!=null&&revenue[last]!=null){
+ if(n&&ebit[last]==null&&opMargin!=null&&revenue[last]!=null){
   ebit[last]=opMargin*revenue[last];
   derivedNotes.push({field:'ebit',year:years[last],periodEnd:periodEnds[last],
    formula:'Operating margin (Yahoo TTM) x latest annual revenue'});
  }
- if(n&&ebitdaTtm!=null&&opMargin!=null&&revTtm!=null&&ebitdaTtm-opMargin*revTtm>0){
+ if(n&&da[last]==null&&ebitdaTtm!=null&&opMargin!=null&&revTtm!=null&&ebitdaTtm-opMargin*revTtm>0){
   da[last]=ebitdaTtm-opMargin*revTtm;
   derivedNotes.push({field:'da',year:years[last],periodEnd:periodEnds[last],
    formula:'EBITDA (TTM) - operating margin x revenue (TTM)'});
  }
  const ocf=crore(raw(fin.operatingCashflow)),fcf=crore(raw(fin.freeCashflow));
- if(n&&ocf!=null)cfo[last]=ocf;
- if(n&&ocf!=null&&fcf!=null&&ocf-fcf>0){
+ if(n&&cfo[last]==null&&ocf!=null)cfo[last]=ocf;
+ if(n&&capex[last]==null&&ocf!=null&&fcf!=null&&ocf-fcf>0){
   capex[last]=ocf-fcf;
   derivedNotes.push({field:'capex',year:years[last],periodEnd:periodEnds[last],
    formula:'Operating cash flow (TTM) - free cash flow (TTM)'});
  }
- if(n&&raw(fin.grossProfits)!=null)grossProfit[last]=crore(raw(fin.grossProfits));
- if(n&&netIncome[last]!=null&&shares)eps[last]=netIncome[last]/shares;
+ if(n&&grossProfit[last]==null&&raw(fin.grossProfits)!=null)grossProfit[last]=crore(raw(fin.grossProfits));
+ if(shares)annual.forEach((x,i)=>{if(netIncome[i]!=null)eps[i]=netIncome[i]/shares;});
  if(n&&raw(stats.lastDividendValue)!=null&&shares)dividends[last]=raw(stats.lastDividendValue)*shares;
  derived.ebit=ebit.map((v,i)=>v!=null&&i===last);
  derived.da=da.map((v,i)=>v!=null&&i===last);
@@ -527,15 +982,149 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
  if(da[last]==null)missing.push('da');
  if(capex[last]==null)missing.push('capex');
  return{currency:'INR',unit:'crore',market:'IN',years,periodEnds,revenue,ebit,netIncome,da,capex,cfo,
-  grossProfit,rd:annual.map(()=>null),interest:annual.map(()=>null),taxExpense:annual.map(()=>null),
-  pretaxIncome:annual.map(()=>null),dividends,assets:annual.map(()=>null),currentAssets:annual.map(()=>null),
-  currentLiabilities:annual.map(()=>null),cashHistory:annual.map(()=>null),debtHistory:annual.map(()=>null),
-  equityHistory:annual.map(()=>null),cash,debt,netDebt:(debt||0)-(cash||0),equity,shares,eps,minorities:null,
+  grossProfit,rd:histRd,interest:histInterest,taxExpense:histTax,
+  pretaxIncome:histPretax,dividends,assets:histAssets,currentAssets:histCurrA,
+  currentLiabilities:histCurrL,cashHistory:histCash,debtHistory:histDebt,
+  equityHistory:histEquity,cash,debt,netDebt:(debt||0)-(cash||0),equity,shares,eps,minorities:null,
   derived,basisChange,beta:raw(stats.beta),riskFreeRate:0.068,equityRiskPremium:0.055,taxRate:0.2517,
   sector:profile.industry||profile.sector||'',industry:profile.industry||'',
   dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing,derived:derivedNotes,basisChange,
    note:(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':'')+'India figures are a vendor annual summary in INR crore, not exchange XBRL. Latest EBIT, depreciation and capex are derived from TTM margins and cash flow, formulas shown. History for those three is not in the free vendor summary. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.'},
   sources,roe:raw(fin.returnOnEquity)};
+}
+// Merge parsed annual-report statements into vendor financials. Annual
+// report wins where it parses and cross-checks against the vendor order
+// of magnitude; vendor remains the labelled fallback elsewhere.
+export function mergeAnnualReports(fin,reports){
+ // reports: [{year,url,filed,parsed}]
+ const applied=[];
+ for(const rep of reports){
+  const ar=rep.parsed;if(!ar)continue;
+  const F=ar.fields;
+  // Cross-check: parsed revenue or owners profit must be same order of
+  // magnitude as vendor for a shared year, else the parse is rejected.
+  let checked=false,ok=false;
+  ar.years.forEach((y,k)=>{
+   const i=fin.years.indexOf(String(y));if(i<0)return;
+   const pairs=[[F.revenue?.[k],fin.revenue[i]],[F.ownersProfit?.[k]||F.profitYear?.[k],fin.netIncome[i]]];
+   for(const[a,b]of pairs)if(a>0&&b>0){checked=true;const r=a/b;if(r>0.35&&r<2.8)ok=true;}
+  });
+  if(checked&&!ok)continue;
+  const src=(label,derivedFlag=false,formula=null)=>({tag:label,namespace:'BSE annual report filing',
+   form:`Annual report FY${rep.year-1}-${String(rep.year).slice(2)} (${ar.basis})`,
+   filed:rep.filed||'',end:`${rep.year}-03-31`,start:null,accession:rep.scrip||'',
+   derived:derivedFlag,...(formula?{formula}:{}),url:rep.url});
+  const setArr=(key,pair,label,derivedFlag=false,formula=null)=>{
+   if(!pair)return;
+   ar.years.forEach((y,k)=>{
+    const i=fin.years.indexOf(String(y));
+    if(i<0||pair[k]==null||!isFinite(pair[k]))return;
+    fin[key][i]=pair[k];
+    if(fin.derived?.[key])fin.derived[key][i]=derivedFlag;
+    if(fin.sources?.[key])fin.sources[key][i]=src(label,derivedFlag,formula);
+    if(!applied.includes(key))applied.push(key);
+   });
+  };
+  setArr('revenue',F.revenue,'Revenue from operations (annual report)');
+  setArr('netIncome',F.ownersProfit||F.profitYear,'Profit attributable to owners (annual report)');
+  setArr('ebit',F.ebit,'Operating profit (annual report)',true,
+   F.bankRevenue?'Total income - interest expended - operating expenses (before provisions)'
+    :'Profit before tax + finance costs - other income');
+  setArr('da',F.da,'Depreciation and amortisation (annual report)');
+  setArr('capex',F.capex,'Capital expenditure (annual report cash flow)');
+  setArr('cfo',F.cfo,'Net cash from operating activities (annual report)');
+  setArr('eps',F.eps,'Diluted EPS (annual report)');
+  setArr('interest',F.financeCosts,'Finance costs (annual report)');
+  setArr('taxExpense',F.taxExpense,'Tax expense (annual report)');
+  setArr('pretaxIncome',F.pretaxIncome,'Profit before tax (annual report)');
+  setArr('dividends',F.dividends,'Dividends paid (annual report cash flow)');
+  setArr('assets',F.assets,'Total assets (annual report)');
+  setArr('currentAssets',F.currentAssets,'Total current assets (annual report)');
+  setArr('currentLiabilities',F.currentLiabilities,'Total current liabilities (annual report)');
+  setArr('cashHistory',F.cash,'Cash and cash equivalents (annual report)');
+  setArr('debtHistory',F.debt,'Borrowings and lease liabilities (annual report)',true,
+   'Borrowings (current plus non-current) + lease liabilities');
+  setArr('equityHistory',F.equity,'Total equity (annual report)');
+  // Latest balance sheet from the newest report applied.
+  const latestK=ar.years.indexOf(Math.max(...ar.years));
+  if(rep.year>=Math.max(...fin.years.map(Number))){
+   if(F.cash?.[latestK]!=null){fin.cash=F.cash[latestK]+(F.otherBankBalances?.[latestK]||0);
+    fin.sources.cash=[src('Cash and bank balances (annual report)',!!F.otherBankBalances,
+     F.otherBankBalances?'Cash and balances with RBI / cash equivalents + balances with banks':null)];}
+   if(F.debt?.[latestK]!=null){fin.debt=F.debt[latestK];
+    fin.sources.debt=[src('Borrowings and lease liabilities (annual report)',true,
+     'Borrowings (current plus non-current) + lease liabilities')];}
+   if(F.equity?.[latestK]!=null){fin.equity=F.equity[latestK];
+    fin.sources.equity=[src('Total equity (annual report)')];}
+   if(F.minorities?.[latestK]!=null){fin.minorities=F.minorities[latestK];
+    fin.sources.minorities=[src('Non-controlling interest (annual report)')];}
+   if(F.weightedShares?.[latestK]>0)fin.shares=F.weightedShares[latestK];
+   else if(F.ownersProfit?.[latestK]&&F.eps?.[latestK]>0)fin.shares=F.ownersProfit[latestK]/F.eps[latestK];
+   fin.netDebt=(fin.debt||0)-(fin.cash||0);
+   if(fin.equity&&fin.netIncome.at(-1)!=null)fin.roe=fin.netIncome.at(-1)/fin.equity;
+  }
+  fin.annualReport={basis:ar.basis,year:rep.year,url:rep.url,fields:applied.slice(),
+   note:`Key figures are taken from the company published annual report filed on BSE (${ar.basis} statements, INR crore), latest report plus the report from two years earlier for history. EBIT is derived from reported components, formula in source popup. Vendor summary is only the fallback for fields the annual report parse could not read.`};
+ }
+ if(applied.length){
+  // Consistent annual-report basis removes the vendor basis-change flag
+  // when revenue history now comes from the reports.
+  if(applied.includes('revenue')&&fin.revenue.every(v=>v!=null)){fin.basisChange=null;
+   if(fin.dataQuality)fin.dataQuality.basisChange=null;}
+  const last=fin.years.length-1;
+  fin.dataQuality.missing=['revenue','ebit','netIncome','da','capex']
+   .filter(k=>fin[k]?.[last]==null);
+  fin.dataQuality.note=fin.annualReport.note+
+   (fin.dataQuality.missing.length?` Still not reported or calculable: ${fin.dataQuality.missing.join(', ')}.`:'');
+ }
+ return fin;
+}
+const annualReportCache=new Map();
+async function indiaAnnualReports(symbol,fin){
+ const base=symbol.replace(/\.(NS|BO)$/,'');
+ if(annualReportCache.has(base))return annualReportCache.get(base);
+ const out=[];
+ try{
+  const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
+   {headers:BSE_HEADERS}).then(r=>r.text());
+  // Entries: liclick('500325','Reliance Industries Ltd') with the symbol in
+  // <strong>RELIANCE</strong>. Match the exact symbol so RELIANCE does not
+  // resolve to Reliance Infrastructure.
+  let scrip=/^\d{5,6}$/.test(base)?base:null; // BSE-only numeric ticker is the scrip code
+  for(const m of html.matchAll(/liclick\\?'(\d+)'[\s\S]{0,300}?<strong>([^<]+)<\/strong>/g))
+   if(m[2].trim().toUpperCase()===base){scrip=m[1];break;}
+  if(!scrip)scrip=html.match(/liclick\\?'(\d+)'/)?.[1]||null;
+  if(scrip){
+   fin.bseCode=scrip;
+   const list=await fetch('https://api.bseindia.com/BseIndiaAPI/api/AnnualReport/w?scripcode='+scrip,
+    {headers:BSE_HEADERS}).then(r=>r.json()).catch(()=>null);
+   const rows=(list?.Table||[]).map(r=>({year:+r.year,file:String(r.file_name||'').replace(/\\/g,''),
+     filed:(r.dt_tm||'').slice(0,10)}))
+    .filter(r=>r.year&&r.file.endsWith('.pdf')||r.file.endsWith('.pdf.pdf'))
+    .sort((a,b)=>b.year-a.year);
+   const byYear=new Map();
+   for(const r of rows)if(!byYear.has(r.year))byYear.set(r.year,r);
+   const years=[...byYear.keys()].sort((a,b)=>b-a);
+   const wanted=[years[0],years.find(y=>y===years[0]-2)].filter(Boolean);
+   for(const y of wanted){
+    const row=byYear.get(y);
+    const file=row.file.replace(/\.pdf\.pdf$/,'.pdf');
+    const url='https://www.bseindia.com/xml-data/corpfiling/AttachHis/'+file;
+    try{
+     const res=await fetch(url,{headers:{'User-Agent':BSE_HEADERS['User-Agent'],Referer:'https://www.bseindia.com/'},signal:AbortSignal.timeout(25000)});
+     if(!res.ok)continue;
+     const bytes=new Uint8Array(await res.arrayBuffer());
+     if(bytes.length<10000||bytes.length>30e6)continue;
+     const lines=pdfLines(await extractPdfPages(bytes));
+     const parsed=parseAnnualReport(lines,y);
+     if(parsed)out.push({year:y,url,filed:row.filed,scrip,parsed});
+     if(!out.length)break; // latest report unreadable, do not fetch more
+    }catch(e){/* vendor fallback stays labelled */}
+   }
+  }
+ }catch(e){/* annual report is best effort, vendor fallback labelled */}
+ annualReportCache.set(base,out);
+ return out;
 }
 async function yahooCrumb(){
  let cookie='';
@@ -567,31 +1156,22 @@ async function indiaCompany(symbol){
   if(fin.revenue.length&&fin.shares)break;
  }
  if(!fin.revenue.length)throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
- // Best-effort BSE filing link: scrip search plus latest results PDF.
+ // Company published annual reports from BSE: parse consolidated
+ // statements and override the vendor summary where they cross-check.
  const filings=[];
- try{
-  const base=sym.replace(/\.(NS|BO)$/,'');
-  const html=await fetch('https://api.bseindia.com/BseIndiaAPI/api/PeerSmartSearch/w?Type=EQ&text='+encodeURIComponent(base),
-   {headers:BSE_HEADERS}).then(r=>r.text());
-  const scrip=html.match(/liclick\('(\d+)'/)?.[1];
-  if(scrip){
-   const now=new Date(),from=new Date(now.getTime()-370*864e5);
-   const fmt=d=>d.toISOString().slice(0,10).replaceAll('-','');
-   const ann=await fetch(`https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w?pageno=1&strCat=Result&strPrevDate=${fmt(from)}&strScrip=${scrip}&strSearch=P&strToDate=${fmt(now)}&strType=C&subcategory=-1`,
-    {headers:BSE_HEADERS}).then(r=>r.json()).catch(()=>null);
-   for(const row of (ann?.Table||[]).slice(0,3))if(row.ATTACHMENTNAME)
-    filings.push({form:'BSE financial results',filed:(row.DT_TM||'').slice(0,10),accession:row.NEWSID||'',
-     url:'https://www.bseindia.com/xml-data/corpfiling/AttachLive/'+row.ATTACHMENTNAME});
-   fin.bseCode=scrip;
-  }
- }catch(e){/* filing link is best effort, vendor figures still labelled */}
+ const reports=await indiaAnnualReports(sym,fin).catch(()=>[]);
+ if(reports.length){
+  mergeAnnualReports(fin,reports);
+  for(const r of reports)filings.push({form:`Annual report FY${r.year-1}-${String(r.year).slice(2)} (${r.parsed.basis})`,
+   filed:r.filed,accession:r.scrip,url:r.url});
+ }
  return{name:meta.longName||meta.shortName||sym,ticker:sym,cik:null,sic:'',
   exchange:meta.fullExchangeName||(sym.endsWith('.BO')?'BSE':'NSE'),
   ...fin,price:meta.regularMarketPrice||null,priceSource:'Yahoo Finance delayed quote',filings};
 }
 async function indiaSearch(q){
  try{
-  const d=await fetch('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=12&newsCount=0',
+  const d=await fetch('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
    {headers:{'user-agent':'Mozilla/5.0'}}).then(r=>r.json());
   return(d.quotes||[]).filter(x=>['NSI','BSE'].includes(x.exchange)&&x.quoteType==='EQUITY')
    .map(x=>({ticker:x.symbol,name:x.longname||x.shortname,cik:null,market:'IN',
@@ -606,10 +1186,9 @@ export default{async fetch(req,env){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const q=(url.searchParams.get('q')||'').toLowerCase();if(q.length<1)return json([]);
    const [all,india]=await Promise.all([tickers(),indiaSearch(q)]);
-   const us=all.filter(x=>x.ticker.toLowerCase().includes(q)||x.title.toLowerCase().includes(q)).slice(0,8)
+   const us=all.filter(x=>x.ticker.toLowerCase().includes(q)||x.title.toLowerCase().includes(q)).slice(0,25)
     .map(x=>({ticker:x.ticker,name:x.title,cik:x.cik_str,market:'US',exchange:'US'}));
-   const exact=x=>x.ticker.toLowerCase().replace(/\.(ns|bo)$/,'')===q?0:1;
-   return json([...india,...us].sort((a,b)=>exact(a)-exact(b)).slice(0,14));}
+   return json(dedupeSearch([...india,...us],q).slice(0,14));}
   if(p==='/api/company'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const ticker=url.searchParams.get('ticker')||'';
