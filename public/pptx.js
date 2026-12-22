@@ -17,7 +17,11 @@ const THEMES={
  sell:{bg:WHITE,ink:NAVY,accent:TEAL,header:NAVY,sub:'BCD0EA',card:LIGHT2,cardLine:'D9E0EA',font:'Calibri',display:'Georgia',round:true,stamp:'FOR EXTERNAL CLIENTS'},
  buy:{bg:PAPER,ink:INK,accent:AMBER2,header:CHARCOAL,sub:'F5D6A0',card:CREAM,cardLine:'D6C7A8',font:'Arial',display:'Arial',round:false,stamp:'INTERNAL ONLY'}};
 let _theme=THEMES.sell;
-const clean=s=>String(s??'').replaceAll('\u2014',', ').replaceAll('\u2013','-').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
+// Strip characters XML 1.0 / DrawingML text cannot carry: control chars,
+// noncharacters, and literal tab/newline inside a:t (PowerPoint repairs or
+// blanks slides containing them, LibreOffice tolerates them).
+const clean=s=>String(s??'').replaceAll('\u2014',', ').replaceAll('\u2013','-')
+ .replace(/[\u0000-\u001F\u007F\uFFFE\uFFFF]/g,' ');
 const esc=s=>clean(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 let _sym='$';const money=v=>v==null||!isFinite(v)?'n/a':_sym+fmt(v);
 const unitOf=c=>c.unit==='crore'?'INR crore':(c.currency||'USD')+' m';
@@ -50,37 +54,54 @@ export function zipStore(files){
 
 // ---------- Drawing primitives ----------
 let shapeId=1;
-const xfrmP=(x,y,w,h)=>`<p:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></p:xfrm>`;
-const xfrm=(x,y,w,h)=>`<a:xfrm><a:off x="${Math.round(x*EMU)}" y="${Math.round(y*EMU)}"/><a:ext cx="${Math.round(w*EMU)}" cy="${Math.round(h*EMU)}"/></a:xfrm>`;
-function run(text,{size=14,bold=false,color=null,italic=false,font=null}={}){color=color||_theme.ink;font=font||_theme.font;
- return`<a:r><a:rPr lang="en-GB" sz="${Math.round(size*100)}"${bold?' b="1"':''}${italic?' i="1"':''}><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${font}"/></a:rPr><a:t>${esc(text)}</a:t></a:r>`;
+// OOXML is strict about enumerations and positive extents: an invalid value
+// (for example algn="c" instead of "ctr") makes PowerPoint declare the file
+// corrupted and blank the affected slides, while LibreOffice opens it fine.
+// Normalise every enum/number that reaches the XML.
+const emu=v=>Number.isFinite(v)?Math.round(v*EMU):0;
+const emuPos=v=>Math.max(1,emu(v));
+const xfrmP=(x,y,w,h)=>`<p:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emuPos(w)}" cy="${emuPos(h)}"/></p:xfrm>`;
+const xfrm=(x,y,w,h)=>`<a:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emuPos(w)}" cy="${emuPos(h)}"/></a:xfrm>`;
+const ALIGNS={l:'l',left:'l',ctr:'ctr',c:'ctr',center:'ctr',centre:'ctr',r:'r',right:'r',just:'just',justLow:'justLow',dist:'dist',thaiDist:'thaiDist'};
+const ANCHORS={t:'t',top:'t',ctr:'ctr',c:'ctr',center:'ctr',middle:'ctr',b:'b',bottom:'b',dist:'dist',just:'just'};
+const safeColor=c=>/^[0-9A-Fa-f]{6}$/.test(c||'')?String(c).toUpperCase():_theme.ink;
+const safeFont=f=>clean(f||_theme.font).replace(/["<>]/g,'')||_theme.font;
+const safeSize=s=>Math.max(100,Math.round((Number.isFinite(s)?s:14)*100));
+function run(text,{size=14,bold=false,color=null,italic=false,font=null}={}){
+ return`<a:r><a:rPr lang="en-GB" sz="${safeSize(size)}"${bold?' b="1"':''}${italic?' i="1"':''}><a:solidFill><a:srgbClr val="${safeColor(color)}"/></a:solidFill><a:latin typeface="${esc(safeFont(font))}"/></a:rPr><a:t>${esc(text)}</a:t></a:r>`;
 }
 function para(text,opt={}){
- const{size=14,bold=false,color=null,align='l',spaceAfter=6,bullet=false,italic=false,line=110,font=null}=opt;
+ const{size=14,bold=false,color=null,spaceAfter=6,bullet=false,italic=false,line=110,font=null}=opt;
+ const align=ALIGNS[opt.align]||'l';
  const bulletXml=bullet?`<a:buClr><a:srgbClr val="${_theme.accent}"/></a:buClr><a:buFont typeface="${_theme.font}"/><a:buChar char="${_theme===THEMES.buy?'\u25AA':'\u2022'}"/>`:'<a:buNone/>';
- const parts=Array.isArray(text)?text:[{text,size,bold,color:color||_theme.ink,italic,font}];
- return`<a:p><a:pPr algn="${align}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${line*1000}"/></a:lnSpc><a:spcAft><a:spcPts val="${spaceAfter*100}"/></a:spcAft>${bulletXml}</a:pPr>${parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color??_theme.ink,italic:p.italic??italic,font:p.font??font})).join('')}</a:p>`;
+ const parts=(Array.isArray(text)?text:[{text,size,bold,color:color||_theme.ink,italic,font}])
+  .filter(p=>clean(p.text??'')!=='');
+ const lnSpc=Math.round((Number.isFinite(line)?line:110)*1000);
+ const spcAft=Math.max(0,Math.round((Number.isFinite(spaceAfter)?spaceAfter:0)*100));
+ const body=parts.length?parts.map(p=>run(p.text,{size:p.size??size,bold:p.bold??bold,color:p.color??color??_theme.ink,italic:p.italic??italic,font:p.font??font})).join('')
+  :`<a:endParaRPr lang="en-GB" sz="${safeSize(size)}"/>`;
+ return`<a:p><a:pPr algn="${align}" marL="${bullet?228600:0}" indent="${bullet?-228600:0}"><a:lnSpc><a:spcPct val="${lnSpc}"/></a:lnSpc><a:spcAft><a:spcPts val="${spcAft}"/></a:spcAft>${bulletXml}</a:pPr>${body}</a:p>`;
 }
 function textBox(x,y,w,h,paras,{anchor='t',fill=null,lineColor=null}={}){
  const id=shapeId++;
- const fillXml=fill?`<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>`:'<a:noFill/>';
- const lineXml=lineColor?`<a:ln><a:solidFill><a:srgbClr val="${lineColor}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>';
- return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Text ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr><p:txBody><a:bodyPr wrap="square" anchor="${anchor}"><a:normAutofit fontScale="90000" lnSpcReduction="10000"/></a:bodyPr><a:lstStyle/>${paras.join('')}</p:txBody></p:sp>`;
+ const fillXml=fill?`<a:solidFill><a:srgbClr val="${safeColor(fill)}"/></a:solidFill>`:'<a:noFill/>';
+ const lineXml=lineColor?`<a:ln><a:solidFill><a:srgbClr val="${safeColor(lineColor)}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>';
+ return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Text ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}${lineXml}</p:spPr><p:txBody><a:bodyPr wrap="square" anchor="${ANCHORS[anchor]||'t'}"><a:normAutofit fontScale="90000" lnSpcReduction="10000"/></a:bodyPr><a:lstStyle/>${paras.join('')}</p:txBody></p:sp>`;
 }
 function rect(x,y,w,h,fill,{round=false,lineColor=null}={}){
  const id=shapeId++;
- return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="${round?'roundRect':'rect'}">${round?'<a:avLst><a:gd name="adj" fmla="val 7000"/></a:avLst>':'<a:avLst/>'}</a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>${lineColor?`<a:ln><a:solidFill><a:srgbClr val="${lineColor}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>`;
+ return`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(x,y,w,h)}<a:prstGeom prst="${round?'roundRect':'rect'}">${round?'<a:avLst><a:gd name="adj" fmla="val 7000"/></a:avLst>':'<a:avLst/>'}</a:prstGeom><a:solidFill><a:srgbClr val="${safeColor(fill)}"/></a:solidFill>${lineColor?`<a:ln><a:solidFill><a:srgbClr val="${safeColor(lineColor)}"/></a:solidFill></a:ln>`:'<a:ln><a:noFill/></a:ln>'}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-GB"/></a:p></p:txBody></p:sp>`;
 }
 function table(x,y,w,rows,colWidths,{headerFill=null,fontSize=11.5,rowH=0.34,aligns=null}={}){headerFill=headerFill||_theme.header;
  const id=shapeId++,total=colWidths.reduce((a,b)=>a+b,0);
- const cols=colWidths.map(c=>`<a:gridCol w="${Math.round(w*EMU*c/total)}"/>`).join('');
+ const cols=colWidths.map(c=>`<a:gridCol w="${emuPos(w*(Number.isFinite(c)?c:1)/(total||1))}"/>`).join('');
  const trs=rows.map((row,ri)=>{
   const cells=row.map((cell,ci)=>{
    const isHeader=ri===0,fill=isHeader?headerFill:(ri%2?_theme.card:_theme.bg);
    const align=aligns?.[ci]||(ci===0?'l':'r');
-   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:_theme.ink,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></a:tcPr></a:tc>`;
+   return`<a:tc><a:txBody><a:bodyPr wrap="square" anchor="ctr"><a:normAutofit fontScale="85000"/></a:bodyPr><a:lstStyle/>${para(String(cell??'n/a'),{size:fontSize,bold:isHeader||ci===0,color:isHeader?WHITE:_theme.ink,align,spaceAfter:0})}</a:txBody><a:tcPr marL="91440" marR="91440" marT="27432" marB="27432" anchor="ctr"><a:lnB><a:solidFill><a:srgbClr val="D9E0EA"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${safeColor(fill)}"/></a:solidFill></a:tcPr></a:tc>`;
   }).join('');
-  return`<a:tr h="${Math.round(rowH*EMU)}">${cells}</a:tr>`;
+  return`<a:tr h="${emuPos(rowH)}">${cells}</a:tr>`;
  }).join('');
  return`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table ${id}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>${xfrmP(x,y,w,rowH*rows.length)}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>${cols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
 }
@@ -90,7 +111,7 @@ function headerFooter(title,page,company,audience){
   rect(0,0,0.28,H,CHARCOAL),rect(0.28,0,W-0.28,0.14,AMBER2),
   textBox(0.62,0.34,9.2,0.62,[para(title.toUpperCase(),{size:23,bold:true,color:CHARCOAL,spaceAfter:0})]),
   rect(10.55,0.3,2.25,0.5,RED),
-  textBox(10.65,0.4,2.05,0.32,[para('INTERNAL ONLY',{size:12,bold:true,color:WHITE,align:'c',spaceAfter:0})]),
+  textBox(10.65,0.4,2.05,0.32,[para('INTERNAL ONLY',{size:12,bold:true,color:WHITE,align:'ctr',spaceAfter:0})]),
   rect(0.62,1.02,12.15,0.035,CHARCOAL),
   textBox(0.62,7.08,10.2,0.3,[para(`${company.name} (${company.ticker}) | BUY-SIDE DECISION MEMO | NO PUBLISHED RATING | DRAFT`,{size:9,bold:true,color:MUTED,spaceAfter:0})]),
   textBox(11.9,7.08,0.9,0.3,[para(String(page).padStart(2,'0'),{size:11,bold:true,color:AMBER2,align:'r',spaceAfter:0})])];
@@ -155,7 +176,7 @@ function buildSlides(d){
  const slides=[];
  // 1 Cover
  slides.push([
-  rect(0,0,W,H,buy?CHARCOAL:NAVY),rect(0,5.92,W,0.08,buy?AMBER2:TEAL),...(buy?[rect(0,0,0.28,H,AMBER2),rect(9.9,0.42,2.75,0.55,RED),textBox(10.0,0.55,2.55,0.32,[para('INTERNAL ONLY',{size:13,bold:true,color:WHITE,align:'c',spaceAfter:0})])]:[]),
+  rect(0,0,W,H,buy?CHARCOAL:NAVY),rect(0,5.92,W,0.08,buy?AMBER2:TEAL),...(buy?[rect(0,0,0.28,H,AMBER2),rect(9.9,0.42,2.75,0.55,RED),textBox(10.0,0.55,2.55,0.32,[para('INTERNAL ONLY',{size:13,bold:true,color:WHITE,align:'ctr',spaceAfter:0})])]:[]),
   textBox(0.7,0.55,7.5,0.5,[para(buy?'RESEARCHDESK // INVESTMENT COMMITTEE':'ResearchDesk',{size:buy?14:20,bold:true,color:WHITE,spaceAfter:0,font:_theme.display})]),
   textBox(9.4,0.62,3.2,0.4,[para(buy?'':'SELL-SIDE RESEARCH',{size:12,bold:true,color:_theme.sub,align:'r',spaceAfter:0})]),
   textBox(0.7,1.55,11.9,1.25,[para(buy?`${c.name} (${c.ticker})`.toUpperCase():`${c.name} (${c.ticker})`,{size:buy?34:40,bold:true,color:WHITE,spaceAfter:4,font:_theme.display}),
@@ -364,7 +385,7 @@ export function buildReportPptx(data){
  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`;
  const presentation=XML_HEAD+`<p:presentation ${NS}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
  <p:sldIdLst>${slides.map((_,i)=>`<p:sldId id="${256+i}" r:id="rId${i+2}"/>`).join('')}</p:sldIdLst>
- <p:sldSz cx="${Math.round(W*EMU)}" cy="${Math.round(H*EMU)}" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
+ <p:sldSz cx="12192000" cy="6858000" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
  const title=`${data.company.name} (${data.company.ticker}) ${data.audience==='buy'?'Buy-side memo':'Sell-side research'} ${data.horizon} year`;
  const core=XML_HEAD+`<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(title)}</dc:title><dc:creator>ResearchDesk</dc:creator><cp:lastModifiedBy>ResearchDesk</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${new Date().toISOString()}</dcterms:created></cp:coreProperties>`;
  const appProps=XML_HEAD+`<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>ResearchDesk</Application><Slides>${n}</Slides></Properties>`;
