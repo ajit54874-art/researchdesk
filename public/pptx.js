@@ -2,11 +2,11 @@
 // of XML parts, generated here in the browser (stored, uncompressed entries).
 // Every company gets the same 10-slide structure, navy/white design, fonts,
 // positions and tables. Only the numbers and words change.
-import{valueCompany,fmt,pct,formatAssumption,MODELS,ASSUMPTION_SLIDERS}from'./model.js';
+import{valueCompany,fmt,pct,formatAssumption,buySideStance,MODELS,ASSUMPTION_SLIDERS}from'./model.js';
 
 export const PPTX_SLIDE_TITLES={
- sell:['Cover','Key points','Investment thesis','Valuation','Sensitivity','Forecasts','Ratios','Catalysts and risks','Assumptions and company factors','Appendix: sources and disclosures'],
- buy:['Cover','Key points and variant view','Investment thesis','Valuation','Sensitivity','Forecasts','Ratios','Downside, sizing and break triggers','Assumptions and company factors','Appendix: sources and disclosures']};
+ sell:['Cover','Recommendation and key points','Investment thesis','Valuation and target price','Sensitivity','Forecasts','Ratios','Catalysts and risks to rating','Assumptions and company factors','Appendix: sources and disclosures'],
+ buy:['Cover','Decision and variant view','Variant view: what is priced in','Scenarios and asymmetry','Sensitivity','Forecasts','Ratios','Sizing, triggers and kill criteria','Assumptions and company factors','Appendix: internal sources and controls']};
 
 const NAVY='0B1F3A',NAVY2='16365E',TEAL='0B6E4F',LIGHT='E8EDF4',LIGHT2='F2F5F9',GREY='52627A',WHITE='FFFFFF',AMBER='B7791F',RED='A63D40';
 const EMU=914400,W=13.333,H=7.5;
@@ -132,7 +132,7 @@ function buildSlides(d){
  _sym=d.company.currency==='INR'?'₹':'$';
  const c=d.company,v=d.valuation,bear=d.bear,bull=d.bull,vals=d.vals,h=d.horizon,buy=d.audience==='buy';
  const date=d.date||new Date().toLocaleDateString('en-GB');
- const latestYear=c.years?.at(-1)||'latest year';
+ const latestYear=c.years?.at(-1)||'latest year';const stance=buySideStance(v,bear,c.price);const downside=(isFinite(bear.pv)?bear.pv:bear.target)/c.price-1,upside=bull.target/c.price-1;
  const ebitMargin=c.ebit.at(-1)/c.revenue.at(-1);
  const slides=[];
  // 1 Cover
@@ -142,8 +142,8 @@ function buildSlides(d){
   textBox(9.4,0.62,3.2,0.4,[para(buy?'BUY-SIDE MEMO':'SELL-SIDE RESEARCH',{size:12,bold:true,color:'BCD0EA',align:'r',spaceAfter:0})]),
   textBox(0.7,1.55,11.9,1.25,[para(`${c.name} (${c.ticker})`,{size:40,bold:true,color:WHITE,spaceAfter:4}),
    para(c.sector||'',{size:15,color:'BCD0EA',spaceAfter:0})]),
-  textBox(0.7,3.05,11.9,0.55,[para(buy?'Investment committee memo. Internal use, no published rating.':`${d.rating} | ${h}-year target ${money(v.target)}`,{size:22,bold:true,color:WHITE,spaceAfter:0})]),
-  ...[['Rating',buy?'No published rating':d.rating],['Price',money(c.price)],[`${h}-year target`,money(v.target)],['Implied return',`${pct(v.totalReturn)} (${pct(v.annualised)} a year)`]].map((k,i)=>{
+  textBox(0.7,3.05,11.9,0.55,[para(buy?`Internal stance: ${stance.stance}. No published rating.`:`${d.rating} | 12-month target price ${money(v.target12)}`,{size:22,bold:true,color:WHITE,spaceAfter:0})]),
+  ...(buy?[['Internal stance',stance.stance],['Price',money(c.price)],['Fair value today',money(v.pv)],['Downside to bear value',pct(downside)]]:[['Rating',d.rating],['Price',money(c.price)],['12-month target price',money(v.target12)],[`${h}-year target`,money(v.target)]]).map((k,i)=>{
    const x=0.7+i*3.02;
    return rect(x,4.05,2.82,1.28,NAVY2,{round:true})+
     textBox(x+0.2,4.22,2.45,0.32,[para(k[0],{size:10.5,bold:true,color:'BCD0EA',spaceAfter:0})])+
@@ -161,16 +161,16 @@ function buildSlides(d){
      :`Rating is set on 12-month total return only. Longer horizons show total and annualised return.`,
   v.sanity?'Sanity check: model value is more than 40% from price. Rating withheld until the analyst reconciles the gap in writing.'
           :`Assumed growth ${pct(vals.growth)}, EBIT margin ${pct(vals.ebitMargin)}, WACC ${pct(vals.wacc)}, all company-specific and evidence based.`];
- slides.push([...headerFooter(buy?'Key points and variant view':'Key points',2,c,d.audience),
+ slides.push([...headerFooter(buy?'Decision and variant view':'Recommendation and key points',2,c,d.audience),
   kpiCards([{label:'Price',value:money(c.price)},{label:`${h}-year target`,value:money(v.target),sub:`${pct(v.totalReturn)} total`},
-   {label:'Bear / Bull',value:`${money(bear.target)} / ${money(bull.target)}`},{label:buy?'Decision':'Rating',value:buy?'See slide 8':d.rating}],1.25),
+   {label:'Bear / Bull',value:`${money(bear.target)} / ${money(bull.target)}`},{label:buy?'Internal stance':'Rating',value:buy?stance.stance:d.rating}],1.25),
   textBox(0.65,2.95,12.05,3.15,bullets(keyPoints,16)),
   rect(0.65,6.18,12.05,0.62,NAVY,{round:true}),
-  textBox(0.9,6.32,11.55,0.38,[para(buy?'Decision rule: size to the bear case, add only if growth or margin beats the break triggers.':'Bottom line: rating follows the 12-month return, the target rolls to the selected horizon, and every assumption is traceable to filing evidence.',{size:12.5,bold:true,color:WHITE,spaceAfter:0})],{anchor:'ctr'})].join(''));
+  textBox(0.9,6.32,11.55,0.38,[para(buy?`Decision: ${stance.reason}`:'Bottom line for clients: rating follows the 12-month return, the target price rolls to the selected horizon, and every assumption is traceable to filing evidence.',{size:12.5,bold:true,color:WHITE,spaceAfter:0})],{anchor:'ctr'})].join(''));
  // 3 Thesis
- slides.push([...headerFooter('Investment thesis',3,c,d.audience),
+ slides.push([...headerFooter(buy?'Variant view: what is priced in':'Investment thesis',3,c,d.audience),
   textBox(0.65,1.35,7.55,5.35,[
-   para(`The gap between price and value is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price.`,{size:16,spaceAfter:14,line:118}),
+   para(buy?`The price implies growth of ${pct(v.impliedGrowth)}. Our internal view assumes growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}. The position only works if our side of that gap is right, and we own the downside if it is not.`:`The gap between price and value is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. For clients, estimate delivery against that implied path is what moves the rating.`,{size:16,spaceAfter:14,line:118}),
    ...bullets([
     'Growth fades toward terminal growth over the horizon. Margin mean-reverts, capex moves toward depreciation, multiples normalise.',
     'Assumptions are derived from this company only: revenue acceleration, margin and capex trends, FCF conversion, leverage, ROE, size and SIC.',
@@ -178,9 +178,9 @@ function buildSlides(d){
        :'Catalysts: next filing, guidance change, margin delivery against the assumption range, capex intensity, capital return.'],15)]),
   rect(8.55,1.35,4.2,5.3,LIGHT2,{round:true,lineColor:'D9E0EA'}),
   textBox(8.85,1.6,3.65,4.9,[
-   para('What must go right',{size:16,bold:true,spaceAfter:10}),
+   para(buy?'Evidence we need':'What must go right',{size:16,bold:true,spaceAfter:10}),
    ...bullets([`Revenue growth near ${pct(vals.growth)} near term`,`EBIT margin near ${pct(vals.ebitMargin)}`,`Capex intensity falling toward depreciation`,`No filing restatement or leverage shock`],13.5),
-   para('What would change our mind',{size:16,bold:true,spaceAfter:10}),
+   para(buy?'Kill criteria':'What would change our mind',{size:16,bold:true,spaceAfter:10}),
    ...bullets(['Growth or margin outside the historical range for two filings','Net debt rising while free cash flow falls'],13.5)])].join(''));
  // 4 Valuation football field
  const modelRows=[['Model','Value a share','Weight'],
@@ -196,21 +196,24 @@ function buildSlides(d){
    rect(2.35,y+0.04,w,0.34,b[2],{round:true})+
    textBox(2.45+w,y,1.5,0.4,[para(money(b[1]),{size:12,bold:true,spaceAfter:0})],{anchor:'ctr'});
  }).join('');
- slides.push([...headerFooter('Valuation',4,c,d.audience),
+ slides.push([...headerFooter(buy?'Scenarios and asymmetry':'Valuation and target price',4,c,d.audience),
   table(0.65,1.3,7.1,modelRows,[3.4,1.9,1.1],{fontSize:12,rowH:0.38}),
   rect(8.15,1.3,4.55,2.65,LIGHT2,{round:true,lineColor:'D9E0EA'}),
   textBox(8.45,1.52,4.0,2.25,[
    para('How to read this',{size:15,bold:true,spaceAfter:8}),
-   ...bullets([`Terminal value is ${pct(v.tvShare)} of enterprise value.`,
-    'Ratings use 12-month bands: Buy above 15%, Hold -5% to 15%, Sell below -5%.',
+   ...bullets(buy?[`Downside to bear ${pct(downside)}, upside to bull ${pct(upside)}.`,
+    'Scenarios are mechanical sensitivities, not probabilities.',
+    'Size from the bear-case loss the portfolio can tolerate, slide 8.']
+   :[`Terminal value is ${pct(v.tvShare)} of enterprise value.`,
+    'Rating uses 12-month bands: Buy above 15%, Hold -5% to 15%, Sell below -5%.',
     'Multiples start from this stock own current multiple with a quality haircut, labelled in assumptions.'],12)]),
-  textBox(0.65,3.95,8,0.4,[para('Football field, target horizon',{size:15,bold:true,spaceAfter:0})]),
+  textBox(0.65,3.95,8,0.4,[para(buy?'Scenario values, horizon':'Football field, target horizon',{size:15,bold:true,spaceAfter:0})]),
   bars].join(''));
  // 5 Sensitivity
  slides.push([...headerFooter('Sensitivity',5,c,d.audience),
   textBox(0.65,1.28,12.05,0.75,[para(`${h}-year target sensitivity to EBIT margin (rows) and revenue growth (columns). Centre cell is the base case at margin ${pct(vals.ebitMargin)} and growth ${pct(vals.growth)}, WACC held at ${pct(vals.wacc)}.`,{size:13.5,color:GREY,spaceAfter:0})]),
   table(1.55,2.25,10.25,sensitivityRows(d),[1.7,1.7,1.7,1.7,1.7,1.7],{fontSize:14,rowH:0.58,aligns:['l','r','r','r','r','r']}),
-  textBox(0.65,6.05,12.05,0.75,[para('Sensitivity is mechanical. It does not change the rating, which is set on 12-month total return, and it is not a probability range. Bear and bull cases are on slide 4.',{size:12,color:GREY,spaceAfter:0})])].join(''));
+  textBox(0.65,6.05,12.05,0.75,[para(buy?'Sensitivity is mechanical and is not a probability range. Use it to test whether sizing survives the bear case, not to justify a larger position.':'Sensitivity is mechanical. It does not change the rating, which is set on 12-month total return, and it is not a probability range. Bear and bull cases are on slide 4.',{size:12,color:GREY,spaceAfter:0})])].join(''));
  // 6 Forecasts
  const fc=v.rows.slice(0,5);
  const forecastRows=[[unitOf(c)+' unless per share',...fc.map(r=>`+${r.year}E`)],
@@ -235,24 +238,24 @@ function buildSlides(d){
   textBox(0.85,6.15,11.65,0.7,[para('Ratios use the current price where shown. Forecast ratios move with the assumption sliders in ResearchDesk and must be regenerated after any analyst change.',{size:12,color:GREY,spaceAfter:0})])].join(''));
  // 8 Risks / buy-side decision
  if(buy){
-  slides.push([...headerFooter('Downside, sizing and break triggers',8,c,d.audience),
-   kpiCards([{label:'Downside to bear',value:pct(bear.target/c.price-1)},{label:'Upside to bull',value:pct(bull.target/c.price-1)},
-    {label:'Expected return',value:pct(v.totalReturn),sub:`${pct(v.annualised)} a year`},{label:'Published rating',value:'None'}],1.25),
+  slides.push([...headerFooter('Sizing, triggers and kill criteria',8,c,d.audience),
+   kpiCards([{label:'Downside to bear value',value:pct(downside)},{label:'Upside to bull',value:pct(bull.target/c.price-1)},
+    {label:'Expected return',value:pct(v.totalReturn),sub:`${pct(v.annualised)} a year`},{label:'Internal stance',value:stance.stance}],1.25),
    textBox(0.65,2.95,5.9,3.8,[para('Sizing and decision',{size:16,bold:true,spaceAfter:10}),
-    ...bullets(['Size so the bear-case loss fits the portfolio risk budget. Liquidity and existing exposure come first.',
-     'Add only on evidence that growth or margin is tracking above the break triggers.',
-     'Internal memo only. No rating is published to clients.'],14.5)]),
-   textBox(6.85,2.95,5.85,3.8,[para('Break triggers and risks',{size:16,bold:true,spaceAfter:10}),
+    ...bullets([`Maximum position equals NAV risk budget divided by bear downside ${pct(Math.abs(downside))}: a 0.5% NAV risk budget caps the position near ${downside<0?pct(0.005/Math.abs(downside)):'n/a'} of NAV before liquidity and concentration checks.`,
+     'Add only on filing evidence above break triggers, or price near bear value with fundamentals intact.',
+     'Trim near bull value without estimate upgrades. Internal only, no rating published.'],14.5)]),
+   textBox(6.85,2.95,5.85,3.8,[para('Kill criteria and risks we own',{size:16,bold:true,spaceAfter:10}),
     ...bullets(['Revenue growth or EBIT margin outside the historical range for two filings: exit or trim.',
      'Capex staying above depreciation while FCF conversion falls.',
      'Higher discount rates, leverage shock, or filing restatement.'],14.5)])].join(''));
  }else{
-  slides.push([...headerFooter('Catalysts and risks',8,c,d.audience),
+  slides.push([...headerFooter('Catalysts and risks to rating',8,c,d.audience),
    textBox(0.65,1.4,5.9,5.2,[para('Catalysts and what to watch',{size:16,bold:true,spaceAfter:10}),
     ...bullets(['Next filing and any guidance change.','Margin delivery against the assumption range on slide 9.',
      'Capex intensity and free cash flow conversion.','Capital return, buybacks and leverage.'],15)]),
-   textBox(6.85,1.4,5.85,5.2,[para('Risks',{size:16,bold:true,spaceAfter:10}),
-    ...bullets(['Growth below the assumed path or margin compression.','Capex staying above depreciation.',
+   textBox(6.85,1.4,5.85,5.2,[para('Risks to rating and target price',{size:16,bold:true,spaceAfter:10}),
+    ...bullets(['Upside risk: delivery above estimates could move the 12-month return into the next rating band.','Downside risk: growth below the assumed path or margin compression.','Capex staying above depreciation.',
      'Higher discount rates than the WACC on slide 9.','Filing restatements or segment disclosure changes.',
      'Break trigger: growth or margin outside the historical range, or net debt rising while FCF falls.'],15)])].join(''));
  }
@@ -267,7 +270,7 @@ function buildSlides(d){
   table(0.65,1.95,12.05,assumptionRows.slice(0,15),[2.1,1.55,1.55,6.85],{fontSize:10.5,rowH:0.315,aligns:['l','r','l','l']})].join(''));
  // 10 Appendix
  const filings=(c.filings||[]).slice(0,3).map(f=>`${f.form} filed ${f.filed}: ${f.url}`);
- slides.push([...headerFooter('Appendix: sources and disclosures',10,c,d.audience),
+ slides.push([...headerFooter(buy?'Appendix: internal sources and controls':'Appendix: sources and disclosures',10,c,d.audience),
   textBox(0.65,1.4,7.6,5.3,[
    para('Sources and method',{size:16,bold:true,spaceAfter:10}),
    ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
@@ -282,8 +285,8 @@ function buildSlides(d){
   rect(8.55,1.4,4.15,5.25,LIGHT2,{round:true,lineColor:'D9E0EA'}),
   textBox(8.82,1.62,3.65,4.9,[
    para('Disclosures',{size:15,bold:true,spaceAfter:9}),
-   ...bullets(['DRAFT until named analyst sign-off.',buy?'Internal buy-side memo. No published rating.':'Rating and target must be confirmed by the named analyst at sign-off, with conflicts disclosed.',
-    'Not investment advice.','Past filing data does not guarantee future results.'],12),
+   ...bullets(buy?['DRAFT until named analyst sign-off.','Internal buy-side memo. No published rating, not for external distribution.','Analyst must record personal holdings and conflicts before the committee relies on this.','Not investment advice.']
+    :['DRAFT until named analyst sign-off.','Analyst certification and conflicts disclosure must be completed by the firm before distribution.','Rating distribution must be inserted by the firm, it is not generated here.','For external clients. Not investment advice to any individual reader.'],12),
    para('Filings',{size:13,bold:true,spaceAfter:6}),
    ...filings.map(f=>para(f,{size:8.5,color:GREY,spaceAfter:5}))])].join(''));
  return slides;

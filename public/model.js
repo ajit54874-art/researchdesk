@@ -404,6 +404,23 @@ function valueCompanyShallow(c,a){
  const tv=lastFcff*(1+a.terminalGrowth)/(a.wacc-a.terminalGrowth);
  return c.shares?(pv+tv/Math.pow(1+a.wacc,10)-c.netDebt)/c.shares:0;
 }
+// Buy-side internal stance. This is NOT a published rating: it is the
+// portfolio decision language an investment committee uses (initiate, watch,
+// avoid), driven by annualised expected return AND downside to the bear
+// case, because a buy-side team owns the loss, not just the forecast.
+export function buySideStance(valuation,bear,price){
+ if(!valuation||valuation.sanity||!isFinite(valuation.annualised)||!price)
+  return{stance:'No decision yet',reason:'Model value is too far from price to size a position. Reconcile market-implied expectations first.'};
+ const bearValue=bear&&(isFinite(bear.pv)?bear.pv:bear.target);const downside=isFinite(bearValue)?bearValue/price-1:null;
+ const ann=valuation.annualised;
+ if(ann>=0.10&&(downside==null||downside>-0.30))
+  return{stance:'Candidate to initiate or add',downside,reason:`Annualised expected return ${pct(ann)} with bear-case downside ${pct(downside)} clears a normal hurdle rate if sizing respects the downside.`};
+ if(ann>=0.05&&(downside==null||downside>-0.40))
+  return{stance:'Watch, starter size only',downside,reason:`Annualised expected return ${pct(ann)} is positive but not enough compensation for bear-case downside ${pct(downside)} at full size.`};
+ if(ann<0||(downside!=null&&downside<=-0.40))
+  return{stance:'Avoid, or trim if held',downside,reason:`Annualised expected return ${pct(ann)} and bear-case downside ${pct(downside)} do not compensate the portfolio for the risk.`};
+ return{stance:'Watch, no position',downside,reason:`Annualised expected return ${pct(ann)} is below a normal hurdle rate. Wait for a better entry price or stronger evidence.`};
+}
 export const fmt=(v,d=2)=>v==null||!isFinite(v)?'n/a':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 export const pct=v=>v==null||!isFinite(v)?'n/a':(v*100).toFixed(1)+'%';
 
@@ -569,7 +586,7 @@ export function qcReport({company:c,assumptions:assump,values:a,selected:sel,hor
   if(sections.includes('sizing'))fail('Sell-side report contains buy-side position sizing.','Remove internal sizing from the external client report.');
  }else if(audience==='buy'){
   if(cover&&!/no published rating/i.test(String(cover.rating||'')))fail('Buy-side memo shows a published rating.','Remove the rating. Buy-side memos show expected return, downside and sizing for the investment committee.');
-  for(const required of ['variant view','downside','sizing','break triggers','estimates','risks','conclusion'])if(!sections.includes(required))fail(`Buy-side memo is missing the ${required} section.`,'Add the missing internal investment committee section before generating.');
+  for(const required of ['decision','variant view','downside','sizing','break triggers','monitoring','estimates','risks','conclusion'])if(!sections.includes(required))fail(`Buy-side memo is missing the ${required} section.`,'Add the missing internal investment committee section before generating.');
   if(sections.includes('rating'))fail('Buy-side memo contains a sell-side rating section.','Replace rating with variant view, expected return and downside.');
  }else fail('Report audience is not selected.','Choose sell-side report or buy-side memo.');
 
@@ -720,7 +737,7 @@ export function prepareReport({company,assumptions,values,selected,horizon=1,aud
  const bull=valueCompany(company,{...finalValues,growth:finalValues.growth+deltas.growthDelta,ebitMargin:finalValues.ebitMargin+deltas.marginDelta},sel,horizon);
  const rating=audience==='buy'?'No published rating':(valuation.sanity?'Rating withheld, sanity check':(valuation.rating||'Rating unavailable, price missing')+(valuation.rating?' (model implied)':''));
  const cover={rating,price:fmt(company?.price),target:fmt(valuation.target),totalReturn:pct(valuation.totalReturn),annualised:pct(valuation.annualised)};
- const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['variant view','downside','sizing','break triggers','estimates','risks','conclusion'];
+ const sections=audience==='sell'?['rating','target','catalysts','estimates','risks','disclosures']:['decision','variant view','downside','sizing','break triggers','monitoring','estimates','risks','conclusion'];
  const rawQc=qcReport({company,assumptions,values:finalValues,selected:sel,horizon,audience,valuation,bear,bull,cover,sections});
  let qc=rawQc;
  const manual=reconciliation.manual;

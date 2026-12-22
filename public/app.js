@@ -1,6 +1,7 @@
 import{MODELS,recommend,deriveAssumptions,applyHorizonAssumptions,horizonProfile,valueCompany,prepareReport,sliderRange,formatAssumption,liveTargetPreview,fmt,pct}from'/model.js';
 import{downloadReportPptx}from'./pptx.js';
 import{openPrintWindow}from'./print.js';
+import{buildReportHtml}from'./report.js';
 const app=document.getElementById('app'),userbar=document.getElementById('userbar'),popup=document.getElementById('popup');
 const el=id=>document.getElementById(id);
 let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,selected=[],horizon=1,audience='sell',applied=false;
@@ -427,73 +428,13 @@ window.generate=()=>{
   updateLiveTarget();
  }
  const qcFlags=manualAssumptions.size&&qc.warnings.length?`<div class="card"><h2>QC analyst flags</h2><ul>${qc.warnings.map(f=>`<li><b>${esc(f.check)}</b><br><span class="small">${esc(f.fix)}</span></li>`).join('')}</ul></div>`:'';
- const reconciliationHtml=reconciliation.adjustments.length?`<h3>Assumption reconciliation</h3>
- <p>Starting model value was ${curSym()}${fmt(reconciliation.initialValuation?.pv)} a share against a price of ${curSym()}${fmt(company.price)}. Before generating this report, agent-selected assumptions were reconciled inside their evidence ranges to a model value of ${curSym()}${fmt(v.pv)} a share. No assumption was moved outside its range shown below.</p>
- <table><tr><th>Assumption</th><th>Agent starting value</th><th>Reconciled value</th><th>Range used</th><th>Reason</th></tr>
- ${reconciliation.adjustments.map(adj=>`<tr><td>${esc(adj.key)}</td><td>${formatAssumption(adj.key,adj.from)}</td><td>${formatAssumption(adj.key,adj.to)}</td><td>${adj.range?formatAssumption(adj.key,adj.range[0])+' to '+formatAssumption(adj.key,adj.range[1]):'n/a'} (${esc(adj.rangeSource||'evidence range')})</td><td>${esc(adj.reason)}</td></tr>`).join('')}</table>`
- :(manualAssumptions.size?`<h3>Assumption reconciliation</h3><p>Analyst-set assumption(s) (${esc([...manualAssumptions].join(', '))}) were used exactly as entered. No auto-reconciliation was applied to analyst-set values.</p>`
- :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is ${curSym()}${fmt(v.pv)} a share against a price of ${curSym()}${fmt(company.price)}.</p>`);
  currentSavedId=null;
  generatedSnapshot={company:cloneJson(company),assump:cloneJson(assump),selected:cloneJson(selected),horizon,audience,
   manualKeys:[...manualAssumptions],reconciliation:cloneJson(reconciliation),horizonProfile:cloneJson(prepared.horizonProfile),scenarioDeltas:cloneJson(prepared.scenarioDeltas),
   ppt:{vals:cloneJson(vals),assumptions:cloneJson(prepared.assumptions),valuation:cloneJson(v),bear:cloneJson(bear),bull:cloneJson(bull)},
   rec:cloneJson(window._rec||recommend(company.sector,company.sic)),rating,price:company.price,target:v.target,
   title:`${company.name} (${company.ticker}) - ${audienceLabel(audience)} - ${horizon} year`};
- el('report').innerHTML=qcFlags+`<article id="generatedReport" class="report" contenteditable="true">
- <p class="small">ResearchDesk | ${title} | DRAFT until analyst sign-off | ${new Date().toLocaleDateString('en-GB')}</p>
- <h1>${esc(company.name)} (${company.ticker})</h1>
- <div class="cover"><div>Rating<b>${rating}</b></div><div>Price<b>${curSym()}${fmt(company.price)}</b></div>
- <div>${horizon}-year target<b>${curSym()}${fmt(v.target)}</b></div><div>Implied return<b>${pct(v.totalReturn)}</b>${pct(v.annualised)} a year</div></div>
- ${v.sanity?`<p class="warn">Sanity check: model value is more than 40% from the market price. Market implied growth is ${pct(v.impliedGrowth)} against assumed ${pct(vals.growth)}. This usually means the market is pricing faster growth, higher margins, or a lower discount rate than the model, or the model multiples are too conservative. Do not publish until the analyst reconciles that gap in writing.</p>`:''}
- <h2>Key points</h2><ul>
- <li>Revenue ${fmt(company.revenue.at(-1),0)} ${unitLabel()} in ${company.years.at(-1)}, EBIT margin ${pct(company.ebit.at(-1)/company.revenue.at(-1))}.</li>
- <li>Valuation uses ${sel.map(s=>s.id).join(', ')} at the weights applied by the analyst.</li>
- <li>Bear case ${curSym()}${fmt(bear.target)}, base ${curSym()}${fmt(v.target)}, bull ${curSym()}${fmt(bull.target)} at ${horizon} year horizon.</li></ul>
- <h2>1. Investment thesis</h2>
- <p>The model value of ${curSym()}${fmt(v.pv)} a share today rolls to a ${horizon} year target of ${curSym()}${fmt(v.target)}, against a price of ${curSym()}${fmt(company.price)}. The gap is explained by assumed growth of ${pct(vals.growth)}, EBIT margin of ${pct(vals.ebitMargin)} and WACC of ${pct(vals.wacc)}, compared with growth of ${pct(v.impliedGrowth)} implied by the current price. Catalysts to watch are the next filing, margin delivery against the assumption range, and capex returning toward depreciation.</p>
- <h2>2. Valuation</h2>
- <table><tr><th>Model</th><th>Value a share, ${esc(company.currency||'USD')}</th><th>Weight</th></tr>
- ${sel.map(s=>`<tr><td>${s.id}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}</table>
- <p>Terminal value is ${pct(v.tvShare)} of enterprise value. Ratings use 12-month total return bands: Buy above 15%, Hold from -5% to 15%, Sell below -5%. Longer horizons show total and annualised return.</p>
- <p><b>Timeframe basis (${horizon} year):</b> ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)} Bear and bull cases use growth ${pct(prepared.scenarioDeltas.growthDelta)} and margin ${pct(prepared.scenarioDeltas.marginDelta)} either side of base, a band that widens with the horizon. Assumption evidence in the workspace shows the horizon basis for each input.</p>
- ${reconciliationHtml}
- <h3>Company factor table by assumption</h3>
- <p class="small">Each agent assumption is derived from this company's own filing history. Beta is labelled as a proxy where no market beta is connected, and multiples start from this stock's own current multiple with a quality haircut, not a sector generic.</p>
- <table><tr><th>Assumption</th><th>Value used</th><th>Company factors</th></tr>
- ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')}</td></tr>`).join('')}</table>
- <h2>3. Estimates and financial summary</h2>
- <h3>Historical financials, ${unitLabel()}</h3>
- <table><tr><th>${unitLabel()}</th>${company.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(company.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
- <tr><td>Revenue</td>${company.revenue.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.revenue?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>EBIT</td>${company.ebit.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.ebit?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>Net income</td>${company.netIncome.map((x,i)=>`<td>${fmt(x,0)}${company.derived?.netIncome?.[i]?' †':''}</td>`).join('')}</tr>
- <tr><td>EPS, ${esc(company.currency||'USD')}</td>${(company.eps||[]).map(x=>`<td>${fmt(x)}</td>`).join('')}</tr></table>
- <h3>Forecast, ${unitLabel()}</h3>
- <table><tr><th>Forecast year</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
- <tr><td>Revenue</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.revenue,0)}</td>`).join('')}</tr>
- <tr><td>EBIT</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.ebit,0)}</td>`).join('')}</tr>
- <tr><td>Net income</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.netIncome,0)}</td>`).join('')}</tr>
- <tr><td>Free cash flow to firm</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcff,0)}</td>`).join('')}</tr>
- <tr><td>Free cash flow to equity</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r.fcfe,0)}</td>`).join('')}</tr>
- <tr><td>EPS, ${esc(company.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${company.shares?fmt(r.netIncome/company.shares):'n/a'}</td>`).join('')}</tr></table>
- <h3>Key ratios</h3>
- <table><tr><th>Ratio</th><th>Latest actual (${company.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
- <tr><td>Revenue growth</td><td>${pct(company.revenue.at(-1)/company.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/company.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
- <tr><td>EBIT margin</td><td>${pct(company.ebit.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].ebit/v.rows[0].revenue)}</td><td>${pct(v.rows[2].ebit/v.rows[2].revenue)}</td><td>${pct(v.rows[4].ebit/v.rows[4].revenue)}</td></tr>
- <tr><td>Net margin</td><td>${pct(company.netIncome.at(-1)/company.revenue.at(-1))}</td><td>${pct(v.rows[0].netIncome/v.rows[0].revenue)}</td><td>${pct(v.rows[2].netIncome/v.rows[2].revenue)}</td><td>${pct(v.rows[4].netIncome/v.rows[4].revenue)}</td></tr>
- <tr><td>P/E at current price</td><td>${company.eps?.at(-1)>0?fmt(company.price/company.eps.at(-1),1):company.eps?.at(-1)<0?'neg. EPS':'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[0].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[2].netIncome/company.shares),1):'n/a'}</td><td>${company.shares?fmt(company.price/(v.rows[4].netIncome/company.shares),1):'n/a'}</td></tr>
- <tr><td>FCF yield</td><td>${company.cfo?.at(-1)!=null&&company.capex?.at(-1)!=null&&company.shares&&company.price?fmt((company.cfo.at(-1)-company.capex.at(-1))/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[0].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[2].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td><td>${company.shares&&company.price?fmt(v.rows[4].fcfe/company.shares/company.price*100,1)+'%':'n/a'}</td></tr>
- <tr><td>ROE</td><td>${pct(company.roe)}</td><td colspan="3">See assumptions, equity rolls with retained earnings in full model</td></tr>
- <tr><td>Net debt, ${unitLabel()}</td><td>${fmt(company.netDebt,0)}</td><td colspan="3">Backend sourced, cash and debt in appendix sources</td></tr></table>
- <p class="small">Forecasts are model estimates from the assumptions above, not company guidance or consensus. Ratios use current price where shown.</p>
- ${audience==='sell'?`<h2>4. Catalysts and what to watch</h2><p>Next filing, guidance change, margin delivery against the assumption range, capex intensity, and capital return. Rating and target are for external clients and must be confirmed by the named analyst at sign-off, with conflicts and disclosures in the appendix.</p>`:`<h2>4. Variant view and portfolio decision</h2><p>Market implied growth is ${pct(v.impliedGrowth)} against our assumed ${pct(vals.growth)}. The variant view is that gap. Downside to bear case is ${pct(bear.target/company.price-1)}, upside to bull case is ${pct(bull.target/company.price-1)}. Size the position so bear case loss fits the portfolio risk budget, add only on evidence that growth or margin is tracking above the break triggers, and exit or trim if revenue growth or EBIT margin falls outside the historical range for two filings. This memo is internal, no rating is published.</p>`}
- <h2>5. Risks</h2>
- <p>Key risks are growth below the assumed path, margin compression, capex staying above depreciation, higher discount rates, and filing restatements. Break triggers: revenue growth or EBIT margin outside the historical range shown in assumptions, or net debt rising while free cash flow falls.</p>
- ${audience==='buy'?`<h2>6. Conclusion for the investment committee</h2><p>Expected return is ${pct(v.totalReturn)} over ${horizon} years, downside to the bear case is ${pct(bear.target/company.price-1)}. Position size should reflect that downside and liquidity. No rating is published in a buy-side memo.</p>`:''}
- <h2>Appendix: sources, method, disclosures</h2>
- <p>${company.market==='IN'?(company.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+esc(company.annualReport.basis)+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form.'}${company.dataQuality?.predecessor?' '+esc(company.dataQuality.predecessor.note):''}${company.dataQuality?.derived?.length?' Figures marked † are derived from reported filing components: '+[...new Map(company.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${company.dataQuality?.missing?.length?' Not reported or calculable from source data: '+esc(company.dataQuality.missing.join(', '))+'.':''} ${company.filings.slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(company.priceSource)}. Arithmetic is deterministic code, AI does not calculate figures. Consensus is not shown because no licensed consensus feed is connected. This draft needs analyst sign-off. Not investment advice.</p>
- </article>
- ${reportControlsHtml()}`;
+ el('report').innerHTML=qcFlags+buildReportHtml({company,prepared,selected:sel,horizon,audience,manualKeys:[...manualAssumptions]})+reportControlsHtml();
  lastReportHtml=el('report').innerHTML;
  el('report').scrollIntoView({behavior:'smooth'});
 };
