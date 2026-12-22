@@ -518,13 +518,15 @@ export function dedupeSearch(results,q=''){
 // bounded (file size, stream count, decompressed bytes) and every figure
 // taken from it is cross-checked before use; on any failure the caller
 // falls back to the vendor summary, labelled as such.
-async function inflatePdfStream(raw,maxOut=3e6){
+async function inflatePdfStream(raw,maxOut=3e6,deadline=Date.now()+10000){
  try{
   const ds=new DecompressionStream('deflate');
   const reader=new Blob([raw]).stream().pipeThrough(ds).getReader();
   const chunks=[];let total=0;
   for(;;){
-   const{done,value}=await reader.read();
+   const chunk=await withDeadline(reader.read(),Math.max(1,deadline-Date.now()));
+   if(chunk===TIMEOUT){try{await reader.cancel();}catch(e){}return null;}
+   const{done,value}=chunk;
    if(done)break;
    total+=value.length;
    if(total>maxOut){try{await reader.cancel();}catch(e){}return null;}
@@ -565,7 +567,8 @@ export async function extractPdfPages(bytes,{maxBytes=ANNUAL_REPORT_MAX_PDF_BYTE
  const objs=new Map();
  const re=/(\d+)\s+\d+\s+obj\b/g;let m,scanned=0;
  while((m=re.exec(latin))){
-  if(++scanned%500===0&&expired()){if(stats)stats.expired=true;return[];}
+  if(++scanned%200===0){if(expired()){if(stats)stats.expired=true;return[];}
+   await new Promise(res=>setTimeout(res,0));} // never CPU-block the isolate
   const start=m.index+m[0].length,end=latin.indexOf('endobj',start);
   if(end<0)break;
   objs.set(+m[1],{dict:latin.slice(start,Math.min(end,start+6000)),start,end});
@@ -582,7 +585,7 @@ export async function extractPdfPages(bytes,{maxBytes=ANNUAL_REPORT_MAX_PDF_BYTE
   if(raw.at(-1)===13)raw=raw.subarray(0,-1);
   if(/FlateDecode/.test(o.dict)){
    if(inflatedTotal>=maxTotalInflated)return null;
-   const out=await inflatePdfStream(raw,Math.min(3e6,maxTotalInflated-inflatedTotal));
+   const out=await inflatePdfStream(raw,Math.min(3e6,maxTotalInflated-inflatedTotal),deadline);
    if(out)inflatedTotal+=out.length;
    return out;
   }
@@ -670,7 +673,7 @@ export async function extractPdfPages(bytes,{maxBytes=ANNUAL_REPORT_MAX_PDF_BYTE
   const page=pageObjs[pageIdx];
   if(pages.length>=maxPages)break;
   if(expired()){if(stats)stats.expired=true;break;}
-  if(pageIdx&&pageIdx%20===0)await new Promise(res=>setTimeout(res,0)); // let timers/aborts fire
+  if(pageIdx&&pageIdx%5===0)await new Promise(res=>setTimeout(res,0)); // let timers/aborts fire
   const fonts=pageFonts(page);
   const contents=[];
   const carr=page.dict.match(/\/Contents\s*\[([^\]]*)\]/);
@@ -695,7 +698,9 @@ export async function extractPdfPages(bytes,{maxBytes=ANNUAL_REPORT_MAX_PDF_BYTE
    const tok=/\/([A-Za-z0-9_+-]+)\s+[\d.]+\s+Tf|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+Tm|(-?[\d.]+)\s+(-?[\d.]+)\s+T[dD]|T\*|(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+cm|\/([A-Za-z0-9_+-]+)\s+Do|\bq\b|\bQ\b|<([0-9A-Fa-f\s]+)>\s*Tj|\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:[^\]]|\](?!\s*TJ))*)\]\s*TJ/g;
    let tm,tokens=0;
    while((tm=tok.exec(t))){
-    if(runs.length>3000||(++tokens%2000===0&&expired()))return;
+    if(runs.length>3000)return;
+    if(++tokens%500===0){if(expired())return;
+     await new Promise(res=>setTimeout(res,0));}
     if(tm[1]){font=fonts[tm[1]]||null;continue;}
     if(tm[6]!==undefined){scaleX=Math.abs(+tm[2])||1;scaleY=Math.abs(+tm[5])||1;x=lineX=+tm[6];y=lineY=+tm[7];continue;}
     if(tm[8]!==undefined){lineX+=(+tm[8])*scaleX;lineY+=(+tm[9])*scaleY;x=lineX;y=lineY;continue;}
@@ -1235,15 +1240,20 @@ export function _resetAnnualReportMemoryCache(){annualReportCache.clear();}
 // negative-cached briefly so a too-large or slow PDF cannot make every
 // load wait: the vendor summary shows immediately on later loads, and a
 // background parse that later succeeds overwrites the failure row.
-let annualCacheTableReady=false;
+let annualCacheTableReady=false,annualCacheTablePromise=null;
 async function ensureAnnualReportCacheTable(db){
  if(!db||annualCacheTableReady)return;
- await db.prepare(`CREATE TABLE IF NOT EXISTS annual_report_cache(
-  cache_key TEXT PRIMARY KEY,symbol TEXT,scrip TEXT,report_year INTEGER,
-  file TEXT NOT NULL,url TEXT,filed TEXT,status TEXT NOT NULL,
-  parsed_json TEXT,retry_after INTEGER,created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL)`).run();
- annualCacheTableReady=true;
+ // Single-flight: concurrent background writes must not queue duplicate
+ // CREATE TABLE statements on D1 (single-threaded) behind user requests.
+ if(!annualCacheTablePromise)annualCacheTablePromise=(async()=>{
+  await db.prepare(`CREATE TABLE IF NOT EXISTS annual_report_cache(
+   cache_key TEXT PRIMARY KEY,symbol TEXT,scrip TEXT,report_year INTEGER,
+   file TEXT NOT NULL,url TEXT,filed TEXT,status TEXT NOT NULL,
+   parsed_json TEXT,retry_after INTEGER,created_at INTEGER NOT NULL,
+   updated_at INTEGER NOT NULL)`).run();
+  annualCacheTableReady=true;
+ })().catch(e=>{annualCacheTablePromise=null;throw e;});
+ await withDeadline(annualCacheTablePromise,1500,null);
 }
 const annualCacheKey=file=>ANNUAL_REPORT_CACHE_VERSION+':'+file;
 async function readAnnualReportCache(db,file){
@@ -1270,12 +1280,12 @@ async function writeAnnualReportCache(db,{symbol,scrip,row,url,parsed}){
   const now=Date.now();
   const parsedJson=parsed?JSON.stringify(parsed):null;
   if(parsedJson&&parsedJson.length>262144)return; // never bloat D1
-  await db.prepare(`INSERT INTO annual_report_cache(cache_key,symbol,scrip,report_year,file,url,filed,
+  await withDeadline(db.prepare(`INSERT INTO annual_report_cache(cache_key,symbol,scrip,report_year,file,url,filed,
    status,parsed_json,retry_after,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
    ON CONFLICT(cache_key) DO UPDATE SET status=excluded.status,parsed_json=excluded.parsed_json,
    retry_after=excluded.retry_after,url=excluded.url,filed=excluded.filed,updated_at=excluded.updated_at`)
    .bind(annualCacheKey(row.file),symbol||null,scrip||null,row.year,row.file,url||null,row.filed||null,
-    parsed?'parsed':'failed',parsedJson,parsed?null:now+3600e3,now,now).run();
+    parsed?'parsed':'failed',parsedJson,parsed?null:now+3600e3,now,now).run(),1500,null);
  }catch(e){/* cache is best effort */}
 }
 // Download one annual-report PDF under a hard deadline and size cap, then
@@ -1299,7 +1309,10 @@ export async function fetchAnnualReportPdf(row,scrip,{timeoutMs=12000,
   if(res.body?.getReader){
    const reader=res.body.getReader();const chunks=[];let total=0;
    for(;;){
-    const{done,value}=await reader.read();
+    const chunk=await withDeadline(reader.read(),Math.max(1,deadline-Date.now()));
+    if(chunk===TIMEOUT){if(stats)stats.reason='timeout';
+     try{await reader.cancel();}catch(e){}return null;}
+    const{done,value}=chunk;
     if(done)break;
     total+=value.length;
     if(total>maxBytes){if(stats)stats.reason='too-large';
@@ -1420,17 +1433,26 @@ const YAHOO_UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KH
 // Yahoo rejected, so use a full browser UA and keep every Set-Cookie.
 let yahooCrumbCache=null;
 export function _resetIndiaCaches(){yahooCrumbCache=null;indiaVendorCache.clear();
- annualReportCache.clear();}
-async function yahooCrumb(force=false){
+ annualReportCache.clear();indiaAnnualInFlight.clear();
+ indiaCacheTableReady=false;indiaCacheTablePromise=null;
+ annualCacheTableReady=false;annualCacheTablePromise=null;}
+async function yahooCrumb(force=false,deadline=Date.now()+1500){
  if(!force&&yahooCrumbCache&&yahooCrumbCache.expires>Date.now())return yahooCrumbCache;
+ const left=()=>deadline-Date.now();
+ // The handshake previously ignored the response budget entirely
+ // (700+800+500ms sequential, twice on refresh). Cap every step by the
+ // remaining budget and skip it when there is no time to use the crumb.
+ if(left()<350)return{crumb:'',cookie:''};
  let cookie='';
- try{const r=await fetchWithTimeout('https://fc.yahoo.com',{headers:{'user-agent':YAHOO_UA}},700);
+ try{const r=await fetchWithTimeout('https://fc.yahoo.com',{headers:{'user-agent':YAHOO_UA}},
+   Math.min(500,left()-250));
   const list=r.headers.getSetCookie?r.headers.getSetCookie():[r.headers.get('set-cookie')||''];
   cookie=list.filter(Boolean).map(c=>c.split(';')[0]).join('; ');}catch(e){}
+ if(left()<200)return{crumb:'',cookie};
  try{
   const r=await fetchWithTimeout('https://query1.finance.yahoo.com/v1/test/getcrumb',
-   {headers:{'user-agent':YAHOO_UA,...(cookie?{cookie}:{})}},800);
-  const crumb=await withDeadline(r.text(),500,'');
+   {headers:{'user-agent':YAHOO_UA,...(cookie?{cookie}:{})}},Math.min(600,left()-100));
+  const crumb=await withDeadline(r.text(),Math.max(1,left()-50),'');
   if(!crumb||crumb.length>50||crumb.startsWith('{'))return{crumb:'',cookie};
   yahooCrumbCache={crumb,cookie,expires:Date.now()+15*60e3};
   return yahooCrumbCache;
@@ -1441,7 +1463,7 @@ async function fetchIndiaQuoteSummary(sym,deadline){
  for(let attempt=0;attempt<2;attempt++){
   const remaining=deadline-Date.now();
   if(remaining<120)return null;
-  const {crumb,cookie}=await yahooCrumb(attempt>0);
+  const {crumb,cookie}=await yahooCrumb(attempt>0,deadline-250);
   const left=deadline-Date.now();
   if(left<80)return null;
   try{
@@ -1449,7 +1471,7 @@ async function fetchIndiaQuoteSummary(sym,deadline){
     const r=await fetchWithTimeout(
      `https://${host}.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=${INDIA_QS_MODS}&crumb=${encodeURIComponent(crumb)}`,
      {headers:{'user-agent':YAHOO_UA,...(cookie?{cookie}:{})}},Math.min(1100,left));
-    const d=await withDeadline(r.json(),Math.max(100,deadline-Date.now()),null);
+    const d=await withDeadline(r.json(),Math.max(1,deadline-Date.now()),null);
     if(!d?.quoteSummary?.result?.[0])throw new Error('invalid crumb');
     return d;};
    const d=await Promise.any([one('query2'),one('query1')]).catch(()=>null);
@@ -1470,22 +1492,27 @@ async function fetchIndiaQuoteSummary(sym,deadline){
 // fallback when Yahoo is slow, so a load never hangs or hard-fails.
 const indiaVendorCache=new Map();
 const INDIA_CACHE_FRESH_MS=24*3600e3;
-let indiaCacheTableReady=false;
+let indiaCacheTableReady=false,indiaCacheTablePromise=null;
 async function ensureIndiaCacheTable(db){
  if(!db||indiaCacheTableReady)return;
- await db.prepare(`CREATE TABLE IF NOT EXISTS india_company_cache(
-  symbol TEXT PRIMARY KEY,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
- indiaCacheTableReady=true;
+ if(!indiaCacheTablePromise)indiaCacheTablePromise=(async()=>{
+  await db.prepare(`CREATE TABLE IF NOT EXISTS india_company_cache(
+   symbol TEXT PRIMARY KEY,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+  indiaCacheTableReady=true;
+ })().catch(e=>{indiaCacheTablePromise=null;throw e;});
+ await withDeadline(indiaCacheTablePromise,1500,null);
 }
 async function readIndiaCache(db,sym){
  const mem=indiaVendorCache.get(sym);
  if(mem)return mem;
  if(!db)return null;
  try{
-  const row=await withDeadline((async()=>{
-   await ensureIndiaCacheTable(db);
-   return db.prepare(`SELECT payload_json FROM india_company_cache WHERE symbol=?`)
-    .bind(sym).first();})(),500,null);
+  // No CREATE TABLE on the request path: auto-create queued on D1
+  // behind background writes and stalled cold loads. Migration 0004 /
+  // the background write creates it; a missing table just means no cache.
+  const row=await withDeadline(db.prepare(
+   `SELECT payload_json FROM india_company_cache WHERE symbol=?`)
+   .bind(sym).first(),300,null);
   if(!row?.payload_json)return null;
   const payload=JSON.parse(row.payload_json);
   if(payload?.fin?.revenue?.length){indiaVendorCache.set(sym,payload);return payload;}
@@ -1499,13 +1526,35 @@ async function writeIndiaCache(db,sym,payload){
   const json=JSON.stringify(payload);
   if(json.length>524288)return;
   await ensureIndiaCacheTable(db);
-  await db.prepare(`INSERT INTO india_company_cache(symbol,payload_json,updated_at)
+  await withDeadline(db.prepare(`INSERT INTO india_company_cache(symbol,payload_json,updated_at)
    VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET
    payload_json=excluded.payload_json,updated_at=excluded.updated_at`)
-   .bind(sym,json,Date.now()).run();
+   .bind(sym,json,Date.now()).run(),1500,null);
  }catch(e){/* cache is best effort */}
 }
+const indiaAnnualInFlight=new Map();
+// Hard response deadline for every India load. Sub-budgets leaked
+// (crumb handshake, D1 reads, body reads), so the whole load is raced
+// against the budget: stale memory cache if we have it, else a fast
+// retry error. Never a multi-minute hang.
 export async function indiaCompany(symbol,env={},ctx=null,opts={}){
+ const budgetMs=opts.responseBudgetMs||INDIA_VENDOR_RESPONSE_BUDGET_MS;
+ const out=await withDeadline(indiaCompanyInner(symbol,env,ctx,opts),budgetMs+400);
+ if(out!==TIMEOUT)return out;
+ const sym=symbol.toUpperCase();
+ const cached=indiaVendorCache.get(sym);
+ if(cached?.fin?.revenue?.length){
+  const fin=structuredClone(cached.fin);
+  if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+   ' Live load exceeded the response budget, so the cached summary is shown.';
+  return{name:cached.name||sym,ticker:sym,cik:null,sic:'',
+   exchange:cached.exchange||(sym.endsWith('.BO')?'BSE':'NSE'),...fin,
+   price:cached.priceSnapshot||null,priceSource:'Cached price (live load timed out)',
+   filings:[],vendorCached:true};
+ }
+ throw new Error('Company data is taking too long to load. Please retry in a few seconds.');
+}
+async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
  const sym=symbol.toUpperCase();
  const started=Date.now();
  // Fast path for the embedded majors: annual-report figures and the
@@ -1545,13 +1594,13 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  // (D1 + memory) so the next load merges it instantly.
  const budgetMs=opts.responseBudgetMs||INDIA_VENDOR_RESPONSE_BUDGET_MS;
  const deadline=started+budgetMs;
- const cached=await readIndiaCache(env?.DB||null,sym);
- const cacheFresh=cached&&Date.now()-(cached.vendorAt||0)<INDIA_CACHE_FRESH_MS;
  let fin=null,name=sym,exchange=sym.endsWith('.BO')?'BSE':'NSE',
   price=null,priceSource='Yahoo Finance delayed quote',usedCache=false;
  const chartPromise=fetchJsonWithTimeout(
   `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
   {headers:{'user-agent':YAHOO_UA}},Math.min(800,Math.max(150,deadline-Date.now()))).catch(()=>null);
+ const cached=await readIndiaCache(env?.DB||null,sym);
+ const cacheFresh=cached&&Date.now()-(cached.vendorAt||0)<INDIA_CACHE_FRESH_MS;
  if(cacheFresh){
   fin=structuredClone(cached.fin);name=cached.name||sym;
   exchange=cached.exchange||exchange;usedCache=true;
@@ -1574,7 +1623,8 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
    const payload={name,exchange,priceSnapshot:price,fin:structuredClone(fin),
     annualReports:cached?.annualReports||[],vendorAt:Date.now()};
    indiaVendorCache.set(sym,payload);
-   try{ctx?.waitUntil?.(writeIndiaCache(env?.DB||null,sym,payload));}catch(e){}
+   try{ctx?.waitUntil?.((async()=>{await new Promise(r=>setTimeout(r,25));
+    await writeIndiaCache(env?.DB||null,sym,payload);})());}catch(e){}
   }else if(cached?.fin?.revenue?.length){
    // Yahoo slow or rejecting: stale cache beats an error or a hang.
    fin=structuredClone(cached.fin);name=cached.name||sym;
@@ -1603,10 +1653,13 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  }else{
   // Background only: discovery + PDF parse after the vendor response,
   // bounded work budget, result cached for the next load.
-  const holder={};
-  const annualPromise=indiaAnnualReports(sym,holder,
-   {db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic})
-   .then(async reports=>{
+  if(!indiaAnnualInFlight.has(sym)){
+   const holder={};
+   const annualPromise=(async()=>{
+    await new Promise(r=>setTimeout(r,25)); // let the response flush first
+    const reports=await indiaAnnualReports(sym,holder,
+     {db:env?.DB||null,budgetMs:opts.workBudgetMs,bypassStatic:opts.bypassStatic})
+     .catch(()=>[]);
     if(reports?.length){
      const basePayload=indiaVendorCache.get(sym)||cached||
       {name,exchange,priceSnapshot:price,fin:structuredClone(fin),vendorAt:Date.now()};
@@ -1614,8 +1667,10 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
       {...basePayload,annualReports:reports});
     }
     return reports;
-   }).catch(()=>[]);
-  try{ctx?.waitUntil?.(annualPromise);}catch(e){}
+   })().catch(()=>[]).finally(()=>indiaAnnualInFlight.delete(sym));
+   indiaAnnualInFlight.set(sym,annualPromise);
+   try{ctx?.waitUntil?.(annualPromise);}catch(e){}
+  }
   fin.annualReportPending=true;
   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
    ' The vendor summary is shown first; the company annual report is loading in the background and will be cached for the next load if parsing succeeds.';
@@ -1624,7 +1679,7 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
   filings,...(usedCache?{vendorCached:true}:{})};
 }
 async function indiaSearch(q){
- yahooCrumb().catch(()=>{}); // warm crumb cache while the user picks a result
+ yahooCrumb(false,Date.now()+1200).catch(()=>{}); // warm crumb cache while the user picks a result
  try{
   const d=await fetchJsonWithTimeout('https://query1.finance.yahoo.com/v1/finance/search?q='+encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
    {headers:{'user-agent':YAHOO_UA}},2000);
@@ -1646,7 +1701,9 @@ export default{async fetch(req,env,ctx=null){
     .map(x=>({ticker:x.ticker,name:x.title,cik:x.cik_str,market:'US',exchange:'US'}));
    return json(dedupeSearch([...india,...us],q).slice(0,14));}
   if(p==='/api/company'){
-   const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
+   const u=env.DB?await withDeadline(user(req,env),1200):null;
+   if(u===TIMEOUT)return json({error:'Sign-in check timed out. Please retry.'},503);
+   if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const ticker=url.searchParams.get('ticker')||'';
    if(url.searchParams.get('market')==='IN'||/\.(NS|BO)$/i.test(ticker))
     return json(await indiaCompany(ticker,env,ctx));
