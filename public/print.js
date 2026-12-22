@@ -15,17 +15,27 @@ const PRINT_CSS = `
 *{box-sizing:border-box}
 body{margin:0;font-family:Georgia,serif;color:#14213d;background:#fff}
 h1,h2,h3{color:#0b1f3a}
-table{width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px}
-td,th{padding:8px;border-bottom:1px solid #e3e8f0;text-align:right}
-td:first-child,th:first-child{text-align:left}
+.table-wrap{max-width:100%;overflow:visible;margin:10px 0 16px}
+table{width:100%;border-collapse:collapse;font-family:Arial,sans-serif;font-size:12px;table-layout:fixed}
+td,th{padding:6px 7px;border-bottom:1px solid #e3e8f0;text-align:left;white-space:normal;overflow-wrap:break-word;vertical-align:top}
+th{background:#081a33;color:#fff;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+.text-table{table-layout:fixed}
+.mixed-table td:nth-child(2),.mixed-table td:nth-child(3),.mixed-table td:nth-child(4),.mixed-table th:nth-child(2),.mixed-table th:nth-child(3),.mixed-table th:nth-child(4){text-align:right}
+.num-table{table-layout:auto;min-width:0}
+.num-table td,.num-table th{white-space:nowrap;text-align:right}
+.num-table td:first-child,.num-table th:first-child{text-align:left;white-space:normal}
+.num-table td[colspan]{white-space:normal;text-align:left}
+p,li,h1,h2,h3{overflow-wrap:break-word}
 .small{font:13px Arial,sans-serif;color:#52627a}
 .warn{background:#fff4e5;border:1px solid #e8b25a;padding:12px;border-radius:8px;font-family:Arial,sans-serif}
 .report{background:#fff;padding:0;border:0}
-.cover{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;border-top:4px solid #0b1f3a;border-bottom:1px solid #ccc;padding:16px 0;font-family:Arial,sans-serif}
-.cover b{font-size:24px;display:block}
+.cover{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;border-top:4px solid #0b1f3a;border-bottom:1px solid #ccc;padding:16px 0;font-family:Arial,sans-serif}
+.cover>div{min-width:0;overflow-wrap:break-word}
+.cover b{font-size:22px;display:block;overflow-wrap:break-word}
 a{color:inherit;text-decoration:none}
 button{display:none!important}
-table{page-break-inside:avoid}
+table{page-break-inside:auto}
+tr{page-break-inside:avoid}
 h1,h2,h3{page-break-after:avoid}
 .report .headline{font-size:22px}.sell-report .report-section{break-before:page;page-break-before:always}
 `;

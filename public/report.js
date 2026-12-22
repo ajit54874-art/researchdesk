@@ -22,39 +22,39 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  const reconciliation=prepared.reconciliation;
  const reconciliationHtml=reconciliation.adjustments.length?`<h3>Assumption reconciliation</h3>
  <p>Starting model value was ${money(reconciliation.initialValuation?.pv)} a share against a price of ${money(c.price)}. Agent-selected assumptions were reconciled inside their evidence ranges to ${money(v.pv)} a share. No assumption was moved outside its range.</p>
- <table><tr><th>Assumption</th><th>Agent starting value</th><th>Reconciled value</th><th>Range used</th><th>Reason</th></tr>
- ${reconciliation.adjustments.map(a=>`<tr><td>${esc(a.key)}</td><td>${formatAssumption(a.key,a.from)}</td><td>${formatAssumption(a.key,a.to)}</td><td>${a.range?formatAssumption(a.key,a.range[0])+' to '+formatAssumption(a.key,a.range[1]):NA} (${esc(a.rangeSource||'evidence range')})</td><td>${esc(a.reason)}</td></tr>`).join('')}</table>`
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:14%"><col style="width:16%"><col style="width:16%"><col style="width:22%"><col style="width:32%"></colgroup><tr><th>Assumption</th><th>Agent starting value</th><th>Reconciled value</th><th>Range used</th><th>Reason</th></tr>
+ ${reconciliation.adjustments.map(a=>`<tr><td>${esc(a.key)}</td><td>${formatAssumption(a.key,a.from)}</td><td>${formatAssumption(a.key,a.to)}</td><td>${a.range?formatAssumption(a.key,a.range[0])+' to '+formatAssumption(a.key,a.range[1]):NA} (${esc(a.rangeSource||'evidence range')})</td><td>${esc(a.reason)}</td></tr>`).join('')}</table></div>`
  :(manualKeys.length?`<h3>Assumption reconciliation</h3><p>Analyst-set assumption(s) (${esc(manualKeys.join(', '))}) were used exactly as entered. No auto-reconciliation was applied.</p>`
  :`<h3>Assumption reconciliation</h3><p>Agent-selected assumptions passed the sanity check without adjustment. Model value is ${money(v.pv)} a share against a price of ${money(c.price)}.</p>`);
  const factorTable=`<h3>Assumption evidence and company factors</h3>
  <p class="small">Each assumption is derived from this company's own filing history. Beta is labelled as a proxy where no market beta is connected. Multiples start from this stock's own current multiple with a quality haircut, not a sector generic and not a peer median.</p>
- <table><tr><th>Assumption</th><th>Value used</th><th>Evidence</th><th>Company factors</th></tr>
- ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${esc(a.evidence||NA)} Confidence: ${esc(a.confidence||NA)}.</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')||NA}</td></tr>`).join('')}</table>`;
- const histTable=`<table><tr><th>${unit}</th>${c.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(c.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:15%"><col style="width:13%"><col style="width:36%"><col style="width:36%"></colgroup><tr><th>Assumption</th><th>Value used</th><th>Evidence</th><th>Company factors</th></tr>
+ ${Object.entries(prepared.assumptions).map(([k,a])=>`<tr><td>${esc(k)}</td><td>${formatAssumption(k,vals[k])}</td><td>${esc(a.evidence||NA)} Confidence: ${esc(a.confidence||NA)}.</td><td>${(a.factors||[]).map(f=>`<b>${esc(f.factor)}:</b> ${esc(f.observation)} (${esc(f.effect)})`).join('<br>')||NA}</td></tr>`).join('')}</table></div>`;
+ const histTable=`<div class="table-wrap"><table class="num-table"><tr><th>${unit}</th>${c.years.map((y,i)=>`<th>${y}<br><span class="small">${esc(c.periodEnds?.[i]||'')}</span></th>`).join('')}</tr>
  ${[['Revenue',c.revenue,'revenue'],['EBIT',c.ebit,'ebit'],['Net income',c.netIncome,'netIncome'],['Depreciation and amortisation',c.da,'da'],['Capex',c.capex,'capex'],['Operating cash flow',c.cfo,'cfo']].map(([label,arr,key])=>`<tr><td>${label}</td>${c.years.map((_,i)=>`<td>${arr?.[i]==null?NA:fmt(arr[i],0)}${c.derived?.[key]?.[i]?' †':''}</td>`).join('')}</tr>`).join('')}
- <tr><td>EPS, ${esc(c.currency||'USD')}</td>${c.years.map((_,i)=>`<td>${c.eps?.[i]==null?NA:fmt(c.eps[i])}</td>`).join('')}</tr></table>`;
- const forecastTable=`<table><tr><th>Forecast, ${unit}</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
+ <tr><td>EPS, ${esc(c.currency||'USD')}</td>${c.years.map((_,i)=>`<td>${c.eps?.[i]==null?NA:fmt(c.eps[i])}</td>`).join('')}</tr></table></div>`;
+ const forecastTable=`<div class="table-wrap"><table class="num-table"><tr><th>Forecast, ${unit}</th>${v.rows.slice(0,5).map(r=>`<th>+${r.year}E</th>`).join('')}</tr>
  ${[['Revenue','revenue'],['EBIT','ebit'],['Net income','netIncome'],['Free cash flow to firm','fcff'],['Free cash flow to equity','fcfe']].map(([label,key])=>`<tr><td>${label}</td>${v.rows.slice(0,5).map(r=>`<td>${fmt(r[key],0)}</td>`).join('')}</tr>`).join('')}
- <tr><td>EPS, ${esc(c.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${c.shares?fmt(r.netIncome/c.shares):NA}</td>`).join('')}</tr></table>`;
- const ratioTable=`<table><tr><th>Ratio</th><th>Latest actual (${c.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
+ <tr><td>EPS, ${esc(c.currency||'USD')}</td>${v.rows.slice(0,5).map(r=>`<td>${c.shares?fmt(r.netIncome/c.shares):NA}</td>`).join('')}</tr></table></div>`;
+ const ratioTable=`<div class="table-wrap"><table class="num-table"><tr><th>Ratio</th><th>Latest actual (${c.years.at(-1)})</th><th>+1E</th><th>+3E</th><th>+5E</th></tr>
  <tr><td>Revenue growth</td><td>${pct(c.revenue.at(-1)/c.revenue.at(-2)-1)}</td><td>${pct(v.rows[0].revenue/c.revenue.at(-1)-1)}</td><td>${pct(v.rows[2].revenue/v.rows[1].revenue-1)}</td><td>${pct(v.rows[4].revenue/v.rows[3].revenue-1)}</td></tr>
  <tr><td>EBIT margin</td><td>${pct(latestMargin)}</td><td>${pct(v.rows[0].ebit/v.rows[0].revenue)}</td><td>${pct(v.rows[2].ebit/v.rows[2].revenue)}</td><td>${pct(v.rows[4].ebit/v.rows[4].revenue)}</td></tr>
  <tr><td>Net margin</td><td>${pct(c.netIncome.at(-1)/c.revenue.at(-1))}</td><td>${pct(v.rows[0].netIncome/v.rows[0].revenue)}</td><td>${pct(v.rows[2].netIncome/v.rows[2].revenue)}</td><td>${pct(v.rows[4].netIncome/v.rows[4].revenue)}</td></tr>
  <tr><td>P/E at current price</td><td>${c.eps?.at(-1)>0?fmt(c.price/c.eps.at(-1),1):c.eps?.at(-1)<0?'neg. EPS':NA}</td>${[0,2,4].map(i=>`<td>${c.shares&&v.rows[i].netIncome>0?fmt(c.price/(v.rows[i].netIncome/c.shares),1):NA}</td>`).join('')}</tr>
  <tr><td>FCF yield</td><td>${c.cfo?.at(-1)!=null&&c.capex?.at(-1)!=null&&c.shares&&c.price?pct((c.cfo.at(-1)-c.capex.at(-1))/c.shares/c.price):NA}</td>${[0,2,4].map(i=>`<td>${c.shares&&c.price?pct(v.rows[i].fcfe/c.shares/c.price):NA}</td>`).join('')}</tr>
  <tr><td>ROE</td><td>${pct(c.roe)}</td><td colspan="3">Equity roll-forward in full model, not restated here</td></tr>
- <tr><td>Net debt, ${unit}</td><td>${fmt(c.netDebt,0)}</td><td colspan="3">Backend sourced, see appendix sources</td></tr></table>`;
- const valuationTable=`<table><tr><th>Model</th><th>Value a share, ${esc(c.currency||'USD')}</th><th>Weight</th></tr>
+ <tr><td>Net debt, ${unit}</td><td>${fmt(c.netDebt,0)}</td><td colspan="3">Backend sourced, see appendix sources</td></tr></table></div>`;
+ const valuationTable=`<div class="table-wrap"><table class="num-table compact-table"><tr><th>Model</th><th>Value a share, ${esc(c.currency||'USD')}</th><th>Weight</th></tr>
  ${sel.map(s=>`<tr><td>${esc(modelName(s.id))}</td><td>${fmt(v.vals[s.id])}</td><td>${s.weight}%</td></tr>`).join('')}
- <tr><td>Blended model value today</td><td>${fmt(v.pv)}</td><td>100%</td></tr></table>
+ <tr><td>Blended model value today</td><td>${fmt(v.pv)}</td><td>100%</td></tr></table></div>
  <p>DCF bridge: enterprise value ${fmt(v.ev,0)} ${unit}, less net debt ${fmt(c.netDebt,0)} ${unit}${c.minorities?', less minorities '+fmt(c.minorities,0)+' '+unit:''}, over diluted shares ${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}. WACC ${pct(vals.wacc)}, cost of equity ${pct(vals.costEquity)}, terminal growth ${pct(vals.terminalGrowth)}. Terminal value is ${pct(v.tvShare)} of enterprise value. Timeframe basis (${horizon} year): ${esc(prepared.horizonProfile.basis)} ${esc(prepared.horizonProfile.confidenceNote)}</p>`;
  const sensitivity=(()=>{const gs=[-0.02,-0.01,0,0.01,0.02],ms=[-0.02,-0.01,0,0.01,0.02];
-  return`<table><tr><th>EBIT margin \\ Growth</th>${gs.map(g=>`<th>${pct(vals.growth+g)}</th>`).join('')}</tr>
-  ${ms.map(dm=>`<tr><td>${pct(vals.ebitMargin+dm)}</td>${gs.map(dg=>{try{return`<td>${money(valueCompany(c,{...vals,ebitMargin:vals.ebitMargin+dm,growth:vals.growth+dg},sel,horizon).target)}</td>`;}catch(e){return`<td>${NA}</td>`;}}).join('')}</tr>`).join('')}</table>
+  return`<div class="table-wrap"><table class="num-table"><tr><th>EBIT margin \\ Growth</th>${gs.map(g=>`<th>${pct(vals.growth+g)}</th>`).join('')}</tr>
+  ${ms.map(dm=>`<tr><td>${pct(vals.ebitMargin+dm)}</td>${gs.map(dg=>{try{return`<td>${money(valueCompany(c,{...vals,ebitMargin:vals.ebitMargin+dm,growth:vals.growth+dg},sel,horizon).target)}</td>`;}catch(e){return`<td>${NA}</td>`;}}).join('')}</tr>`).join('')}</table></div>
   <p class="small">${horizon}-year value sensitivity, WACC held at ${pct(vals.wacc)}. Mechanical sensitivity, not a probability range.</p>`;})();
- const scenarioTable=`<table><tr><th>Scenario, ${horizon} year</th><th>Value a share</th><th>Probability</th><th>Return from price</th><th>Assumptions</th></tr>
+ const scenarioTable=`<div class="table-wrap"><table class="text-table mixed-table"><colgroup><col style="width:18%"><col style="width:16%"><col style="width:13%"><col style="width:20%"><col style="width:33%"></colgroup><tr><th>Scenario, ${horizon} year</th><th>Value a share</th><th>Probability</th><th>Return from price</th><th>Assumptions</th></tr>
  ${sc.rows.map(r=>`<tr><td>${r.name}</td><td>${money(r.value)}</td><td>${pct(r.probability)}</td><td>${pct(r.value/c.price-1)}</td><td>${r.name==='Base'?'Growth '+pct(vals.growth)+', EBIT margin '+pct(vals.ebitMargin):'Growth and margin '+(r.name==='Bear'?'below':'above')+' base by '+pct(prepared.scenarioDeltas.growthDelta)+' and '+pct(prepared.scenarioDeltas.marginDelta)}</td></tr>`).join('')}
- <tr><td>Probability-weighted value</td><td>${money(sc.weightedValue)}</td><td>100%</td><td>${pct(sc.expectedReturn)} total, ${pct(sc.annualisedExpected)} a year</td><td>Probabilities are editable assumptions and total 100%</td></tr></table>
+ <tr><td>Probability-weighted value</td><td>${money(sc.weightedValue)}</td><td>100%</td><td>${pct(sc.expectedReturn)} total, ${pct(sc.annualisedExpected)} a year</td><td>Probabilities are editable assumptions and total 100%</td></tr></table></div>
  <p>Upside to bull ${pct(sc.upside)}, downside to bear ${pct(sc.downside)}, upside/downside ${isFinite(sc.upsideDownside)?fmt(sc.upsideDownside,1)+' to 1':'not meaningful, bear value is above price'}.</p>`;
  const consensusNote=c.consensus?`Consensus is connected in the fact pack.`:`Consensus: ${NA}. No licensed consensus feed is connected, so no consensus estimate, gap or peer comparison is shown and none should be inferred.`;
  const sources=`<p>${c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+esc(c.annualReport.basis)+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form.'}${c.dataQuality?.predecessor?' '+esc(c.dataQuality.predecessor.note):''}${c.dataQuality?.derived?.length?' Figures marked † are derived or estimated from reported components: '+[...new Map(c.dataQuality.derived.map(d=>[d.field+'|'+d.formula,d])).values()].map(d=>`${esc(d.field)} = ${esc(d.formula)}`).join('; ')+'.':''}${c.dataQuality?.missing?.length?' Stale or missing, flagged visibly: '+esc(c.dataQuality.missing.join(', '))+'.':''} ${(c.filings||[]).slice(0,3).map(f=>`<a href="${f.url}" target="_blank" rel="noopener">${f.form} filed ${f.filed}</a>`).join(', ')}. Price source: ${esc(c.priceSource)}. Every number traces to a source or formula above. Arithmetic is deterministic code, commentary does not calculate figures. ${consensusNote}</p>`;
@@ -78,11 +78,11 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  <p>Key risk: delivery below the growth or margin path in our estimates. Price chart against index: ${NA}, no licensed price history or index feed is connected. Key estimates: revenue +1E ${fmt(v.rows[0].revenue,0)} ${unit}, EBIT +1E ${fmt(v.rows[0].ebit,0)} ${unit}, EPS +1E ${c.shares?money(v.rows[0].netIncome/c.shares):NA}. Rating rule: Buy if expected 12-month total return is above 15%, Sell if below 0%, otherwise Hold. The ${horizon}-year target is horizon context and does not set the rating.</p>
  ${compliance}
  <section class="report-section"><h2>1. Investment thesis</h2>
- <table><tr><th>Argument</th><th>Claim</th><th>Evidence in fact pack</th><th>Financial impact</th></tr>
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:16%"><col style="width:30%"><col style="width:30%"><col style="width:24%"></colgroup><tr><th>Argument</th><th>Claim</th><th>Evidence in fact pack</th><th>Financial impact</th></tr>
  <tr><td>Growth path</td><td>Revenue growth of ${pct(vals.growth)} near term, fading to terminal growth of ${pct(vals.terminalGrowth)}.</td><td>Latest revenue ${fmt(c.revenue.at(-1),0)} ${unit}; price implies growth of ${pct(v.impliedGrowth)}.</td><td>Forecast revenue +1E ${fmt(v.rows[0].revenue,0)} ${unit}, +5E ${fmt(v.rows[4].revenue,0)} ${unit}.</td></tr>
  <tr><td>Margin path</td><td>EBIT margin of ${pct(vals.ebitMargin)}.</td><td>Latest actual EBIT margin ${pct(latestMargin)} in ${c.years.at(-1)}.</td><td>Forecast EBIT +1E ${fmt(v.rows[0].ebit,0)} ${unit}.</td></tr>
  <tr><td>Cash conversion</td><td>Capex intensity moves toward depreciation over five years.</td><td>Capex ${pct(vals.capexPct)} of revenue against depreciation ${pct(vals.daPct)} in assumptions.</td><td>FCFF +1E ${fmt(v.rows[0].fcff,0)} ${unit}, +5E ${fmt(v.rows[4].fcff,0)} ${unit}.</td></tr>
- <tr><td>Valuation gap</td><td>Model value ${money(v.pv)} a share today against price ${money(c.price)}.</td><td>Models and weights in section 7, assumption evidence in appendix.</td><td>12-month target ${money(v.target12)}, implied return ${pct(v.ret12)}.</td></tr></table>
+ <tr><td>Valuation gap</td><td>Model value ${money(v.pv)} a share today against price ${money(c.price)}.</td><td>Models and weights in section 7, assumption evidence in appendix.</td><td>12-month target ${money(v.target12)}, implied return ${pct(v.ret12)}.</td></tr></table></div>
  <p>For clients, the question is whether delivery tracks our estimates or the path the price implies. Estimate revisions, not multiple expansion alone, are what would move the rating from here. Catalysts: next filing and any guidance change, margin delivery against the assumption range, capex intensity returning toward depreciation, free cash flow conversion, and capital return or leverage change. Catalyst dates: ${NA}, no licensed corporate calendar is connected. The analyst must add confirmed dates before distribution.</p></section>
  <section class="report-section"><h2>2. Company overview</h2>
  <p>${esc(c.name)} (${c.ticker}) is listed${c.market==='IN'?' in India':' in the US'}${c.sector?' in '+esc(c.sector):''}. Revenue model, history, segments, geography, management and major shareholders: ${NA} in the connected fact pack. This tool does not invent company description from the ticker. The analyst must complete this section from the annual report business section before distribution, and every added fact needs a source and date.</p>
@@ -110,11 +110,11 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  <section class="report-section"><h2>Appendix: statements, ratios, sources and disclosures</h2>
  <h3>Income statement and cash flow history, ${unit}</h3>${histTable}
  <h3>Balance sheet items in fact pack</h3>
- <table><tr><th>Item</th><th>Latest</th></tr>
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:40%"><col style="width:60%"></colgroup><tr><th>Item</th><th>Latest</th></tr>
  <tr><td>Net debt</td><td>${fmt(c.netDebt,0)} ${unit}</td></tr>
  <tr><td>Equity</td><td>${c.equity==null?NA:fmt(c.equity,0)+' '+unit}</td></tr>
  <tr><td>Minorities</td><td>${c.minorities==null?NA:fmt(c.minorities,0)+' '+unit}</td></tr>
- <tr><td>Diluted shares</td><td>${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}</td></tr></table>
+ <tr><td>Diluted shares</td><td>${fmt(c.shares,0)} ${c.unit==='crore'?'crore':'m'}</td></tr></table></div>
  <p>Full balance sheet and cash flow statement lines beyond the fact pack: ${NA}. Open the filing links below for the complete statements.</p>
  <h3>Ratios</h3>${ratioTable}
  ${factorTable}
@@ -154,12 +154,12 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  <h2>4. Business in brief</h2>
  <p>${esc(c.name)}${c.sector?', '+esc(c.sector)+',':''} latest revenue ${fmt(c.revenue.at(-1),0)} ${unit}, EBIT margin ${pct(latestMargin)}, ROE ${pct(c.roe)}, net debt ${fmt(c.netDebt,0)} ${unit}, market cap ${mktCap==null?NA:fmt(mktCap,0)+' '+unit}. Segments, geography, management and shareholders: ${NA} in the fact pack. We do not describe the company at length here. Only economics that move value matter for this decision, and they are in key drivers.</p>
  <h2>5. Key drivers</h2>
- <table><tr><th>Driver</th><th>Our view</th><th>Consensus</th><th>Why it moves value</th></tr>
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:20%"><col style="width:18%"><col style="width:18%"><col style="width:44%"></colgroup><tr><th>Driver</th><th>Our view</th><th>Consensus</th><th>Why it moves value</th></tr>
  <tr><td>Revenue growth</td><td>${pct(vals.growth)}</td><td>${NA}</td><td>Compounds forecast revenue and terminal value</td></tr>
  <tr><td>EBIT margin</td><td>${pct(vals.ebitMargin)}</td><td>${NA}</td><td>Directly sets NOPAT and FCFF</td></tr>
  <tr><td>Capex / revenue</td><td>${pct(vals.capexPct)}</td><td>${NA}</td><td>Sets cash conversion against depreciation ${pct(vals.daPct)}</td></tr>
  <tr><td>WACC</td><td>${pct(vals.wacc)}</td><td>${NA}</td><td>Discounts every forecast year and terminal value</td></tr>
- <tr><td>Terminal growth</td><td>${pct(vals.terminalGrowth)}</td><td>${NA}</td><td>Terminal value is ${pct(v.tvShare)} of enterprise value</td></tr></table>
+ <tr><td>Terminal growth</td><td>${pct(vals.terminalGrowth)}</td><td>${NA}</td><td>Terminal value is ${pct(v.tvShare)} of enterprise value</td></tr></table></div>
  <h2>6. Scenarios</h2>
  ${scenarioTable}
  <p>Probabilities are editable assumptions in ResearchDesk and must total 100%. Decision rule: Long only if probability-weighted annualised return is above the ${pct(sc.config.hurdleAnnual)} hurdle and upside/downside is at least ${sc.config.minUpsideDownside} to 1. Short only on clearly negative expected return, with borrow cost and squeeze risk checked before dealing. Otherwise Pass.</p>
@@ -170,15 +170,15 @@ export function buildReportHtml({company:c,prepared,selected:sel,horizon,audienc
  <p>Assume we lost money. The likely story: growth tracked the market-implied ${pct(v.impliedGrowth)} or lower, margin compressed below ${pct(vals.ebitMargin)}, capex stayed above depreciation, and the discount rate rose. Bear value is ${money(bear.target)} at the horizon, downside ${pct(sc.downside)} from price, and bear fair value today implies downside of ${pct(dec.bearDownsideToday)}. Strongest opposing argument: the market price already knows the growth path better than our model, consensus is ${NA} so we cannot prove we differ, and terminal value is ${pct(v.tvShare)} of enterprise value, so small assumption errors move value a lot. That argument wins unless filing evidence proves our drivers.</p>
  <h2>9. Position and portfolio fit</h2>
  <p>Indicative size ${pct(dec.indicativeSizeNav)} of NAV for a ${esc(dec.call)} call at ${esc(dec.conviction.toLowerCase())} conviction. Size logic: risk budget divided by bear downside today, capped at ${pct(sc.config.maxPositionNav)} of NAV for longs. Without portfolio data this is indicative only.</p>
- <table><tr><th>Risk budget if bear case hits</th><th>Maximum position</th></tr>${sizeRows}</table>
+ <div class="table-wrap"><table class="num-table compact-table"><tr><th>Risk budget if bear case hits</th><th>Maximum position</th></tr>${sizeRows}</table></div>
  <p>Liquidity, correlation, factor exposure, existing holdings and hedge: ${NA} in the fact pack. The portfolio manager must check average daily volume, same-driver holdings, drawdown correlation and mandate limits before dealing. For a Short call, borrow availability, borrow cost and squeeze risk must also be checked. If exit inside the liquidity limit at bear prices is not possible, size down or Pass.</p>
  <h2>10. Kill criteria and monitoring</h2>
- <table><tr><th>Metric each filing</th><th>Our assumption</th><th>Kill / exit trigger</th></tr>
+ <div class="table-wrap"><table class="text-table"><colgroup><col style="width:22%"><col style="width:28%"><col style="width:50%"></colgroup><tr><th>Metric each filing</th><th>Our assumption</th><th>Kill / exit trigger</th></tr>
  <tr><td>Revenue growth</td><td>${pct(vals.growth)}</td><td>Below implied growth ${pct(v.impliedGrowth)} with no margin offset, or outside historical range for two filings</td></tr>
  <tr><td>EBIT margin</td><td>${pct(vals.ebitMargin)}</td><td>Outside historical range for two filings</td></tr>
  <tr><td>Capex vs depreciation</td><td>${pct(vals.capexPct)} vs ${pct(vals.daPct)} of revenue</td><td>Capex above depreciation while FCF conversion falls</td></tr>
  <tr><td>Net debt</td><td>${fmt(c.netDebt,0)} ${unit} latest</td><td>Net debt rising while free cash flow falls</td></tr>
- <tr><td>Price vs value</td><td>Weighted value ${money(sc.weightedValue)}</td><td>Price reaches bull value ${money(bull.target)} without estimate upgrades: trim or exit</td></tr></table>
+ <tr><td>Price vs value</td><td>Weighted value ${money(sc.weightedValue)}</td><td>Price reaches bull value ${money(bull.target)} without estimate upgrades: trim or exit</td></tr></table></div>
  <p>Entry at or below ${money(c.price)} only while the decision rule still passes after costs. Add only on filing evidence above triggers or price near bear value with fundamentals intact, re-approved at new size. Exit on any kill criterion, filing restatement, leverage shock, or proof the market-implied path was right. Review date: next filing, date ${NA}.</p>
  <h2>Internal estimates</h2>
  ${forecastTable}
