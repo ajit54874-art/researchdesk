@@ -220,7 +220,7 @@ test('India financials in INR crore with derived EBIT, D&A, capex and basis-chan
  assert.equal(f.riskFreeRate,0.068);
 });
 
-import {dedupeSearch,parseAnnualReport,mergeAnnualReports} from '../src/worker.js';
+import {dedupeSearch,parseAnnualReport,mergeAnnualReports,INDIA_ANNUAL_REPORTS} from '../src/worker.js';
 test('search dedupe: one company, NSE preferred, single-exchange kept',()=>{
  const rows=[
   {ticker:'RELIANCE.BO',name:'Reliance Industries Limited',exchange:'BSE',market:'IN'},
@@ -304,4 +304,18 @@ test('annual report merge overrides vendor and rejects implausible parse',()=>{
  const badParsed={basis:'consolidated',years:[2026,2025],fields:{revenue:[5,4],ownersProfit:[1,1]}};
  mergeAnnualReports(bad,[{year:2026,url:'u',parsed:badParsed}]);
  assert.deepStrictEqual(bad.revenue,[905,1010],'implausible parse rejected');
+});
+
+test('embedded BSE annual report index covers majors without API discovery',()=>{
+ for(const [sym,scrip] of [['RELIANCE','500325'],['TCS','532540'],['HDFCBANK','500180'],['INFY','500209']]){
+  assert.strictEqual(INDIA_ANNUAL_REPORTS[sym][0],scrip);
+  assert.ok(INDIA_ANNUAL_REPORTS[sym][1].some(r=>r[0]===2026&&r[1].endsWith('.pdf')));
+ }
+ assert.ok(Object.keys(INDIA_ANNUAL_REPORTS).length>=40);
+ for(const [scrip,reports] of Object.values(INDIA_ANNUAL_REPORTS)){
+  assert.match(scrip,/^\d{6}$/);
+  for(const [year,file,filed] of reports){
+   assert.ok(year>=2024&&file.endsWith('.pdf')&&/^\d{4}-\d{2}-\d{2}$/.test(filed));
+  }
+ }
 });
