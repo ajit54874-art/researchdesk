@@ -54,6 +54,7 @@ npx wrangler d1 create researchdesk
 npx wrangler d1 execute researchdesk --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute researchdesk --remote --file=migrations/0002_saved_reports.sql
 npx wrangler d1 execute researchdesk --remote --file=migrations/0003_annual_report_cache.sql
+npx wrangler d1 execute researchdesk --remote --file=migrations/0004_india_company_cache.sql
 npx wrangler pages project create researchdesk
 npx wrangler pages secret put OWNER_SETUP_CODE --project-name researchdesk
 npx wrangler pages deploy public --project-name researchdesk
@@ -69,7 +70,8 @@ In Cloudflare dashboard: Workers and Pages, Create, Pages, Connect to Git,
 select the GitHub repo, build command empty, output directory `public`,
 then add D1 binding DB and secret OWNER_SETUP_CODE in Settings.
 Every push to main then auto-deploys. For an existing deployment, run
-`migrations/0002_saved_reports.sql` and `migrations/0003_annual_report_cache.sql`
+`migrations/0002_saved_reports.sql`, `migrations/0003_annual_report_cache.sql`
+and `migrations/0004_india_company_cache.sql`
 against the remote D1 database before or with the code deploy. The Worker also
 creates both tables if they are missing, so nothing breaks if code lands first.
 India majors load instantly from pre-parsed static data (`src/india-static.js`):
@@ -79,9 +81,14 @@ no PDF is downloaded or parsed at request time and only the live price is
 fetched (800ms cap, snapshot price as labelled fallback). Regenerate yearly
 when new annual reports file: `node scripts/build-india-static.mjs` (needs
 network access to BSE AttachHis and Yahoo; reuses complete entries). Companies
-outside the embedded index still use the bounded live PDF path: 8 second
-response budget, labelled vendor summary after that, background parse into the
-D1 `annual_report_cache`.
+outside the embedded index (for example SUZLON) return the labelled vendor
+summary first inside a 1.9 second response budget: the Yahoo crumb is cached
+in the isolate and warmed during search, quoteSummary races two hosts, and
+the vendor summary is cached in memory and D1 `india_company_cache` (24h
+fresh, stale fallback if Yahoo is slow, live price always fetched with a
+short cap). The annual-report discovery and PDF parse run only in the
+background after the vendor response and cache into D1 for the next load,
+which then merges the annual-report figures instantly.
 
 ## Local test
 ```bash
