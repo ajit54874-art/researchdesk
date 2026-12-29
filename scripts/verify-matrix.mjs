@@ -138,8 +138,9 @@ for(const company of C){
      Math.abs((v.ev-company.netDebt-(company.minorities||0))/company.shares
       -v.vals['dcf-fcff'])<0.02 || !v.used.includes('dcf-fcff'));
    }
-   check(`${company.ticker} h${horizon} ${audience} bear<=base<=bull`,
-    prepared.bear.target<=v.target+1e-9&&v.target<=prepared.bull.target+1e-9);
+   check(`${company.ticker} h${horizon} ${audience} bear<base<bull strict`,
+    prepared.bear.target<v.target&&v.target<prepared.bull.target,
+    `${prepared.bear.target} / ${v.target} / ${prepared.bull.target}`);
    if(audience==='sell'&&horizon===1&&prepared.rating){
     const r=v.target/company.price-1;
     const expect=r>.15?'Buy':r>=0?'Hold':'Sell';
@@ -200,6 +201,32 @@ check('dedupe NSE/BSE one row',dedupeSearch([
  {ticker:'RELIANCE.NS',name:'Reliance Industries Limited',market:'IN',exchange:'NSE'},
  {ticker:'RELIANCE.BO',name:'Reliance Industries Limited',market:'IN',exchange:'BSE'}],
  'reliance').length===1);
+check('dedupe LVMH Paris home, Frankfurt secondary dropped',(()=>{
+ const out=dedupeSearch([
+  {ticker:'MOH.F',name:'LVMH Mo\u00ebt Hennessy Louis Vuitton SE',market:'EU',exchange:'Frankfurt',country:'DE'},
+  {ticker:'MC.PA',name:'LVMH MOET HENNESSY LOUIS VUITTON',market:'EU',exchange:'Paris',country:'FR'}],'lvmh');
+ return out.length===1&&out[0].ticker==='MC.PA';})());
+check('dedupe distinct group companies kept',(()=>{
+ const out=dedupeSearch([
+  {ticker:'RELIANCE.NS',name:'Reliance Industries Limited',market:'IN',exchange:'NSE'},
+  {ticker:'RPOWER.NS',name:'Reliance Power Limited',market:'IN',exchange:'NSE'},
+  {ticker:'VOW3.DE',name:'Volkswagen AG',market:'EU',exchange:'XETRA'},
+  {ticker:'VOW.DE',name:'Volkswagen Financial Services AG',market:'EU',exchange:'XETRA'}],'');
+ return out.length===4;})());
+check('multiples-only sensitivity not flat',(()=>{
+ const asml=C.find(c=>c.ticker==='ASML.AS');
+ const a=deriveAssumptions(asml,1),vals={};
+ for(const k in a)vals[k]=a[k].value;
+ const sel=[{id:'ev-ebitda',on:true,weight:50},{id:'pe',on:true,weight:50}];
+ const prepared=prepareReport({company:asml,assumptions:a,values:vals,
+  selected:sel,horizon:1,audience:'sell',manualKeys:[]});
+ const html=buildReportHtml({company:asml,prepared,selected:sel,horizon:1,
+  audience:'sell',date:'29/12/2026'});
+ const sens=html.split('<h3>Sensitivity</h3>')[1].split('</table>')[0];
+ const cells=[...sens.matchAll(/<td>€([\d,]+\.\d\d)<\/td>/g)].map(m=>m[1]);
+ return cells.length===25&&new Set(cells).size>=20&&
+  prepared.bear.target<prepared.valuation.target&&
+  prepared.valuation.target<prepared.bull.target;})());
 check('dedupe ADR home wins',dedupeSearch([
  {ticker:'ASML',name:'ASML Holding N.V.',cik:937966,market:'US',exchange:'US'},
  {ticker:'ASML.AS',name:'ASML Holding N.V.',market:'EU',exchange:'Amsterdam'}],
@@ -225,6 +252,13 @@ check('workflow steps labelled',app.includes('Search company')&&
  app.includes('Choose models')&&app.includes('Check assumptions')&&
  app.includes('Generate report'));
 check('workflow locked state text',app.includes('Locked, select a company first'));
+check('single active session UI contract',
+ app.includes('signed_in_elsewhere')&&app.includes('Only one active login per account'));
+const workerSrc=readFileSync(new URL('../src/worker.js',import.meta.url),'utf8');
+check('single active session server contract',
+ workerSrc.includes("revoked_reason='signed_in_elsewhere'")&&
+ workerSrc.includes('idx_sessions_one_active')&&
+ workerSrc.includes('signed in on another device'));
 console.log(`Matrix: ${pass} pass, ${fail} fail; ${reports} reports, ${ppts} PPTX, ${prints} print docs, ${C.length} companies x horizons 1/5/10 x sell/buy`);
 for(const f of failures)console.log('FAIL',f);
 process.exit(fail?1:0);
