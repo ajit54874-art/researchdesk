@@ -115,7 +115,7 @@ function searchCardHtml(){
   <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
   <button class="secondary" onclick="showLibrary()">My saved reports</button>
  </div>
- <p id="homeMsg" class="small">New here? The sample loads Microsoft, applies the recommended models and generates a sell-side report in one click.</p>
+ <p id="homeMsg" class="small">New here? The sample loads Microsoft, applies the recommended models and generates a buy & sell side report in one click.</p>
  <input id="q" placeholder="Type company name or ticker, for example Reliance, Microsoft, HSBC, ASML or LVMH" autocomplete="off">
  <div id="results" class="dropdown"></div><div id="work"></div></div>`;
 }
@@ -150,9 +150,11 @@ window.loadSample=async()=>{
   applySelection();
   if(!applied)throw new Error('Recommended model weights could not be applied.');
   setAudience('sell');
+  captureReportHtml();
+  setAudience('buy');
   const note=document.createElement('p');
   note.className='small sample-note';
-  note.textContent='Sample report: Microsoft, recommended models, 1-year sell-side view. Change any assumption slider to see the live target move, then regenerate.';
+  note.textContent='Sample reports: Microsoft, recommended models, 1-year buy-side memo shown, sell-side report generated too. Use the Sell-side report and Buy-side memo buttons to switch. Change any assumption slider to see the live target move, then regenerate.';
   el('report')?.prepend(note);
  }catch(e){
   if(msg)msg.textContent='Sample could not load: '+e.message;
