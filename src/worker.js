@@ -3,9 +3,10 @@
 import {INDIA_STATIC,INDIA_STATIC_GENERATED_AT} from './india-static.js';
 import {EUROPE_STATIC,EUROPE_STATIC_GENERATED_AT} from './europe-static.js';
 import {euMetaForSymbol,isEuSymbol,EU_HOME_TICKERS,EU_HOME_COMPANIES,parseEsefFacts,
- buildEuropeVendorFinancials,mergeEsefFinancials} from './europe.js';
+ buildEuropeVendorFinancials,mergeEsefFinancials,SOURCE_NOTE_VERSION,
+ refreshEuropeSourceNote} from './europe.js';
 export {parseEsefFacts,buildEuropeVendorFinancials,mergeEsefFinancials,
- euMetaForSymbol,isEuSymbol};
+ euMetaForSymbol,isEuSymbol,SOURCE_NOTE_VERSION,refreshEuropeSourceNote};
 const UA='ResearchDesk researchdesk@example.com';
 const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content-type':'application/json'}});
 // Annual-report PDFs are an enhancement, never a blocker. Non-embedded
@@ -110,6 +111,59 @@ export function attachFreshness(fin,opts={}){
     !(fin.dataQuality.note||'').includes(fresh.note))
   fin.dataQuality.note=((fin.dataQuality.note||'')+' '+fresh.note).trim();
  return fresh;
+}
+
+// ---- Source notes: regenerated, never served stale from cache ----
+// Cached payloads (D1 europe_company_cache / india_company_cache,
+// memory caches, pre-parsed static snapshots) can carry dataQuality
+// wording written by an older build. Live fault 29 Dec 2026: SAP.DE
+// kept serving a cached promise that ESEF filing figures would
+// replace vendor figures on the next load, after the builder wording
+// had already been made conditional for German listings. So every
+// cache read/write and every load regenerates the base source note
+// from the current source and country before any per-load sentences
+// (background discovery, freshness, cache fallback) are appended.
+// Figures are never touched. US financials are fetched live from
+// EDGAR with no company cache, but the same regeneration runs there
+// so derived-figure wording always matches the loaded history.
+export function indiaVendorSourceNote(oldNote=''){
+ // Preserve only the factual FX-conversion prefix from a cached note;
+ // everything else is regenerated current wording.
+ const fx=String(oldNote||'').match(
+  /^Vendor TTM cash, debt and cash-flow figures were reported in [A-Z]{3} and converted to INR at the live USDINR rate\. /)?.[0]||'';
+ return fx+'India figures are a vendor annual summary in INR crore, not exchange XBRL. EBIT, depreciation and capex are derived from reported components where calculable; years the vendor does not report are estimated from this company median reported ratio and marked estimated, formula shown. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.';
+}
+export function indiaAnnualSourceNote(basis){
+ return `Key figures are taken from the company published annual report filed on BSE (${basis} statements, INR crore), latest report plus the report from two years earlier for history. EBIT is derived from reported components, formula in source popup. Vendor summary is only the fallback for fields the annual report parse could not read.`;
+}
+export function usSourceNote(derivedCount){
+ return derivedCount?'Figures marked derived are calculated from reported filing components; formula shown in source popup and appendix.':'All core figures reported directly in filings.';
+}
+export function refreshSourceNote(fin,{symbol=null,country=null,
+ appendFreshness=false}={}){
+ if(!fin)return fin;
+ fin.dataQuality=fin.dataQuality||{derived:[],missing:[]};
+ const market=fin.market||(symbol&&isEuSymbol(symbol)?'EU'
+  :symbol&&/\.(NS|BO)$/i.test(symbol)?'IN':null);
+ if(market==='EU')
+  return refreshEuropeSourceNote(fin,
+   country||euMetaForSymbol(symbol)?.country||null);
+ if(market==='IN'){
+  if(fin.annualReport?.basis&&!/ESEF/i.test(fin.annualReport.basis)){
+   fin.annualReport.note=indiaAnnualSourceNote(fin.annualReport.basis);
+   fin.dataQuality.note=fin.annualReport.note+
+    (fin.dataQuality.missing?.length
+     ?` Still not reported or calculable: ${fin.dataQuality.missing.join(', ')}.`:'');
+  }else fin.dataQuality.note=indiaVendorSourceNote(fin.dataQuality.note);
+ }else if(market==='US'){
+  fin.dataQuality.note=usSourceNote(fin.dataQuality.derived?.length||0);
+ }else return fin;
+ fin.dataQuality.noteVersion=SOURCE_NOTE_VERSION;
+ const fresh=fin.dataQuality.freshness;
+ if(appendFreshness&&fresh?.status&&fresh.status!=='current'&&fresh.note&&
+    !fin.dataQuality.note.includes(fresh.note))
+  fin.dataQuality.note=(fin.dataQuality.note+' '+fresh.note).trim();
+ return fin;
 }
 
 const enc=new TextEncoder();
@@ -685,7 +739,7 @@ export function buildFinancials(facts,cik){
  const missing=[];
  for(const key of ['revenue','ebit','netIncome','da','capex'])
   if(!V[key]?.length||V[key].at(-1)==null)missing.push(key);
- return deriveFinancials({
+ const fin=deriveFinancials({
   currency,market:'US',
   years:periods.map(p=>p.end.slice(0,4)),
   periodEnds:periods.map(p=>p.end),
@@ -702,7 +756,7 @@ export function buildFinancials(facts,cik){
    capex:A.capex.map(r=>!!r?.derived),
   },
   dataQuality:{latestPeriodEnd:periods.at(-1)?.end||null,missing,derived:derivedNotes,
-   note:derivedNotes.length?'Figures marked derived are calculated from reported filing components; formula shown in source popup and appendix.':'All core figures reported directly in filings.'},
+   note:usSourceNote(derivedNotes.length),noteVersion:SOURCE_NOTE_VERSION},
   sources,ebitda:V.ebitda,costOfRevenue:V.costOfRevenue,
   operatingExpenses:V.operatingExpenses,sga:V.sga,
   depreciation:V.depreciation,amortization:V.amortization,
@@ -710,6 +764,9 @@ export function buildFinancials(facts,cik){
   ppeHistory:V.ppe,
   roe:equity&&V.netIncome.at(-1)!=null?V.netIncome.at(-1)/equity:null,
  });
+ // Derivation may have added derived figures after the note was set;
+ // regenerate so the wording matches the loaded history.
+ return refreshSourceNote(fin,{appendFreshness:true});
 }
 
 async function company(cik,ticker){
@@ -753,6 +810,7 @@ async function company(cik,ticker){
  // automatically; this check proves the loaded years match the latest
  // annual filing and flags any XBRL lag instead of showing old years
  // silently.
+ refreshSourceNote(fin,{appendFreshness:true});
  attachFreshness(fin,{latestFiling:latestAnnualFiling(sub)});
  return{name:sub.name,ticker,cik:Number(cik),sector:sub.sicDescription||'',sic:sub.sic||'',
   ...fin,price,priceSource,filings};
@@ -1455,7 +1513,7 @@ export function buildIndiaFinancials(qs,symbol,fxToInr=1){
   derived,basisChange,beta:raw(stats.beta),riskFreeRate:0.068,equityRiskPremium:0.055,taxRate:0.2517,
   sector:profile.industry||profile.sector||'',industry:profile.industry||'',
   dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing,derived:derivedNotes,basisChange,
-   note:(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':'')+'India figures are a vendor annual summary in INR crore, not exchange XBRL. EBIT, depreciation and capex are derived from reported components where calculable; years the vendor does not report are estimated from this company median reported ratio and marked estimated, formula shown. Verify revenue basis (standalone or consolidated) against the BSE/NSE results filing before analyst sign-off.'},
+   note:indiaVendorSourceNote(fx!==1?'Vendor TTM cash, debt and cash-flow figures were reported in '+finRaw.financialCurrency+' and converted to INR at the live USDINR rate. ':''),noteVersion:SOURCE_NOTE_VERSION},
   sources,ebitda,fcf:fcfHist,costOfRevenue:histCost,operatingExpenses:histOpex,
   sga:histSga,otherIncome:histOther,minorityIncome:histMinority,ppeHistory:histPpe,
   roe:raw(fin.returnOnEquity)});
@@ -1583,7 +1641,7 @@ export function mergeAnnualReports(fin,reports){
   }
   if(!fin.annualReport||rep.year>=fin.annualReport.year)
   fin.annualReport={basis:ar.basis,year:rep.year,url:rep.url,fields:applied.slice(),
-   note:`Key figures are taken from the company published annual report filed on BSE (${ar.basis} statements, INR crore), latest report plus the report from two years earlier for history. EBIT is derived from reported components, formula in source popup. Vendor summary is only the fallback for fields the annual report parse could not read.`};
+   note:indiaAnnualSourceNote(ar.basis)};
  }
  if(applied.length){
   // Consistent annual-report basis removes the vendor basis-change flag
@@ -1595,6 +1653,7 @@ export function mergeAnnualReports(fin,reports){
    .filter(k=>fin[k]?.[last]==null);
   fin.dataQuality.note=fin.annualReport.note+
    (fin.dataQuality.missing.length?` Still not reported or calculable: ${fin.dataQuality.missing.join(', ')}.`:'');
+  fin.dataQuality.noteVersion=SOURCE_NOTE_VERSION;
  }
  deriveFinancials(fin);
  attachFreshness(fin,{market:'IN'});
@@ -1931,7 +1990,7 @@ async function ensureIndiaCacheTable(db){
 }
 async function readIndiaCache(db,sym){
  const mem=indiaVendorCache.get(sym);
- if(mem)return mem;
+ if(mem){refreshSourceNote(mem.fin,{symbol:sym});return mem;}
  if(!db)return null;
  try{
   // No CREATE TABLE on the request path: auto-create queued on D1
@@ -1942,11 +2001,15 @@ async function readIndiaCache(db,sym){
    .bind(sym).first(),300,null);
   if(!row?.payload_json)return null;
   const payload=JSON.parse(row.payload_json);
-  if(payload?.fin?.revenue?.length){indiaVendorCache.set(sym,payload);return payload;}
+  if(payload?.fin?.revenue?.length){
+   // Never serve source-note wording written by an older build.
+   refreshSourceNote(payload.fin,{symbol:sym});
+   indiaVendorCache.set(sym,payload);return payload;}
  }catch(e){/* cache is best effort */}
  return null;
 }
 async function writeIndiaCache(db,sym,payload){
+ refreshSourceNote(payload?.fin,{symbol:sym});
  indiaVendorCache.set(sym,payload);
  if(!db)return;
  try{
@@ -2021,7 +2084,8 @@ export async function refreshIndiaCompany(symbol,env={},opts={}){
   annualCheckedAt:now,
   annualLatestYear:maxReportYear(mergedReports)||null,
  };
- if(payload.fin)await writeIndiaCache(env?.DB||null,sym,payload);
+ if(payload.fin){refreshSourceNote(payload.fin,{symbol:sym});
+  await writeIndiaCache(env?.DB||null,sym,payload);}
  indiaRefreshCheckedAt.set(sym,now);
  const latestYear=Math.max(maxYearOf(payload.fin),maxReportYear(mergedReports));
  return{symbol:sym,latestYear,reportYears:mergedReports.map(r=>r.year),
@@ -2099,7 +2163,7 @@ export async function indiaCompany(symbol,env={},ctx=null,opts={}){
  const sym=symbol.toUpperCase();
  const cached=indiaVendorCache.get(sym);
  if(cached?.fin?.revenue?.length){
-  const fin=structuredClone(cached.fin);
+  const fin=refreshSourceNote(structuredClone(cached.fin),{symbol:sym});
   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
    ' Live load exceeded the response budget, so the cached summary is shown.';
   return{name:cached.name||sym,ticker:sym,cik:null,sic:'',
@@ -2137,7 +2201,8 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
     {headers:{'user-agent':YAHOO_UA}},opts.priceTimeoutMs||800).catch(()=>null);
    const meta=chart?.chart?.result?.[0]?.meta||{};
-   const fin=structuredClone(useCached?cached.fin:entry.fin);
+   const fin=refreshSourceNote(
+    structuredClone(useCached?cached.fin:entry.fin),{symbol:sym});
    fin.bseCode=entry.scrip;
    const reports=structuredClone(useCached?(cached.annualReports||[])
     :(cached?.annualReports?.length&&cachedLatest>staticLatest
@@ -2219,6 +2284,14 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
  }
  if(!fin?.revenue?.length)
   throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
+ // Base note regenerated current; annual-report merge below and the
+ // per-load sentences after it append to current wording only. The
+ // stale-cache sentence appended above is re-added here if it applied.
+ const staleCacheNote=usedCache&&fin.dataQuality?.note?.includes(
+  'cached summary is shown')
+  ?' Live vendor summary did not return within the response budget, so the cached summary is shown.':'';
+ refreshSourceNote(fin,{symbol:sym});
+ if(staleCacheNote)fin.dataQuality.note+=staleCacheNote;
  const chart=await withDeadline(chartPromise,Math.max(400,deadline-Date.now()),null);
  const meta=chart?.chart?.result?.[0]?.meta||{};
  if(meta.longName||meta.shortName)name=meta.longName||meta.shortName;
@@ -2288,7 +2361,9 @@ async function ensureEuropeCacheTable(db){
  await withDeadline(europeCacheTablePromise,1500,null);
 }
 async function readEuropeCache(db,sym){
- const mem=europeCache.get(sym);if(mem)return mem;
+ const mem=europeCache.get(sym);
+ if(mem){refreshSourceNote(mem.fin,{symbol:sym});
+  refreshSourceNote(mem.esefFin,{symbol:sym});return mem;}
  if(!db)return null;
  try{
   const row=await withDeadline(db.prepare(
@@ -2297,11 +2372,17 @@ async function readEuropeCache(db,sym){
   if(!row?.payload_json)return null;
   const payload=JSON.parse(row.payload_json);
   if(payload?.fin?.revenue?.length||payload?.esefFin?.revenue?.length){
+   // Never serve source-note wording written by an older build
+   // (SAP.DE cached promise fault); figures stay exactly as cached.
+   refreshSourceNote(payload.fin,{symbol:sym});
+   refreshSourceNote(payload.esefFin,{symbol:sym});
    europeCache.set(sym,payload);return payload;}
  }catch(e){/* cache is best effort */}
  return null;
 }
 async function writeEuropeCache(db,sym,payload){
+ refreshSourceNote(payload?.fin,{symbol:sym});
+ refreshSourceNote(payload?.esefFin,{symbol:sym});
  europeCache.set(sym,payload);
  if(!db)return;
  try{
@@ -2420,7 +2501,7 @@ export async function europeCompany(symbol,env={},ctx=null,opts={}){
  if(out!==TIMEOUT)return out;
  const sym=symbol.toUpperCase();const cached=europeCache.get(sym);
  if(cached?.fin?.revenue?.length){
-  const fin=structuredClone(cached.fin);
+  const fin=refreshSourceNote(structuredClone(cached.fin),{symbol:sym});
   if(cached.esefFin)mergeEsefFinancials(fin,structuredClone(cached.esefFin));
   deriveFinancials(fin);
   return{name:cached.name||sym,ticker:sym,cik:null,sic:'',
@@ -2476,6 +2557,10 @@ async function europeCompanyInner(symbol,env={},ctx=null,opts={}){
  if(!fin?.revenue?.length)
   throw new Error('No annual financials found for '+sym+'. Check the ticker, for example HSBA.L, ASML.AS or MC.PA.');
  fin.market='EU';fin.country=meta.country;
+ // Regenerate base source note from current source/country; a cached
+ // or static payload must not serve superseded wording. Filing merge
+ // below overwrites with the filing note when a filing is merged.
+ refreshSourceNote(fin,{symbol:sym,country:meta.country});
  fin.riskFreeRate=meta.riskFreeRate;fin.equityRiskPremium=meta.equityRiskPremium;
  fin.taxRate=meta.taxRate;
  // Filing figures win: cached ESEF first, then pre-parsed static.

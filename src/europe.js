@@ -62,6 +62,35 @@ export const EU_COUNTRY_INPUTS={
  GR:{riskFreeRate:0.034,equityRiskPremium:0.065,taxRate:0.22},
  CH:{riskFreeRate:0.012,equityRiskPremium:0.05,taxRate:0.15},
 };
+// Source-note wording is generated from the current source/country on
+// every load, never trusted from a cached payload: D1/memory cache
+// entries written by an older build can carry superseded wording (the
+// SAP.DE promise that filing figures would replace vendor figures on
+// the next load, when German issuers are largely absent from the ESEF
+// index). Figures are untouched; only dataQuality.note is regenerated
+// and stamped with this version.
+export const SOURCE_NOTE_VERSION='source-note-v2';
+export function europeVendorSourceNote(country){
+ return 'Vendor annual summary shown first for speed. ESEF annual-report discovery is attempted in the background; if a parseable filing is found and cached, filing figures replace vendor figures on a later load. '+(country==='DE'
+  ?'German issuers are largely absent from the filings.xbrl.org ESEF index, so for this listing vendor figures may remain indefinitely. '
+  :'Some issuers are absent from the filings.xbrl.org ESEF index or their filings do not parse, so vendor figures may remain. ')
+  +'Verify against the company annual report before sign-off. Vendor data is personal-use terms; a commercial licence is needed before charging.';
+}
+export function europeFilingSourceNote(){
+ return 'Financials from the company ESEF annual report (IFRS Inline XBRL) indexed by XBRL International at filings.xbrl.org; vendor summary fills only fields the filing does not tag. Price and shares are vendor-labelled. Redistribution terms for ESEF filings are not stated per filing; confirm before charging for redistribution.';
+}
+export function europeFilingOnlySourceNote(){
+ return 'Financials from the company ESEF annual report (IFRS Inline XBRL) indexed by XBRL International at filings.xbrl.org. Redistribution terms for ESEF filings are not stated per filing; confirm before charging for redistribution.';
+}
+export function refreshEuropeSourceNote(fin,country=null){
+ if(!fin)return fin;
+ fin.dataQuality=fin.dataQuality||{derived:[],missing:[]};
+ fin.dataQuality.note=fin.annualReport?europeFilingSourceNote()
+  :fin.esef?europeFilingOnlySourceNote()
+  :europeVendorSourceNote(country||fin.country||null);
+ fin.dataQuality.noteVersion=SOURCE_NOTE_VERSION;
+ return fin;
+}
 export function euMetaForSymbol(symbol){
  const s=String(symbol||'').toUpperCase();
  for(const[suffix,meta]of Object.entries(EU_SUFFIXES))
@@ -226,7 +255,7 @@ export function parseEsefFacts(doc,filing={}){
    periodEnd:filing.periodEnd||ends[last],dateAdded:filing.dateAdded||null,
    reportUrl:filing.reportUrl||null,jsonUrl:filing.jsonUrl||null},
   dataQuality:{latestPeriodEnd:ends[last],missing:[],derived:[],
-   note:'Financials from the company ESEF annual report (IFRS Inline XBRL) indexed by XBRL International at filings.xbrl.org. Redistribution terms for ESEF filings are not stated per filing; confirm before charging for redistribution.'}};
+   note:europeFilingOnlySourceNote(),noteVersion:SOURCE_NOTE_VERSION}};
 }
 
 // Vendor summary in millions of local currency. Same statement-history
@@ -329,10 +358,7 @@ export function buildEuropeVendorFinancials(qs,symbol,meta){
   equityRiskPremium:meta.equityRiskPremium,taxRate:meta.taxRate,
   sector:profile.industry||profile.sector||'',industry:profile.industry||'',
   dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing:[],derived:derivedNotes,
-   note:'Vendor annual summary shown first for speed. ESEF annual-report discovery is attempted in the background; if a parseable filing is found and cached, filing figures replace vendor figures on a later load. '+(meta.country==='DE'
-    ?'German issuers are largely absent from the filings.xbrl.org ESEF index, so for this listing vendor figures may remain indefinitely. '
-    :'Some issuers are absent from the filings.xbrl.org ESEF index or their filings do not parse, so vendor figures may remain. ')
-    +'Verify against the company annual report before sign-off. Vendor data is personal-use terms; a commercial licence is needed before charging.'},
+   note:europeVendorSourceNote(meta.country),noteVersion:SOURCE_NOTE_VERSION},
   sources,ebitda:ebitdaHist,fcf:years.map((_,i)=>i===last?fcfTtm:null),
   costOfRevenue:col(['costOfRevenue']),operatingExpenses:col(['totalOperatingExpenses']),
   sga:col(['sellingGeneralAdministrative']),
@@ -389,7 +415,8 @@ export function mergeEsefFinancials(fin,esef){
  fin.esef=esef.esef;fin.annualReport={basis:'consolidated ESEF',
   url:esef.esef?.reportUrl||null,periodEnd:esef.esef?.periodEnd||null};
  fin.dataQuality=fin.dataQuality||{derived:[],missing:[]};
- fin.dataQuality.note='Financials from the company ESEF annual report (IFRS Inline XBRL) indexed by XBRL International at filings.xbrl.org; vendor summary fills only fields the filing does not tag. Price and shares are vendor-labelled. Redistribution terms for ESEF filings are not stated per filing; confirm before charging for redistribution.';
+ fin.dataQuality.note=europeFilingSourceNote();
+ fin.dataQuality.noteVersion=SOURCE_NOTE_VERSION;
  fin.dataQuality.esefMergedFields=merged;
  return fin;
 }
