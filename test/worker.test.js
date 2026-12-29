@@ -1093,3 +1093,27 @@ test('single active session per account, owner included',async()=>{
  assert.equal((await login('second@example.com','second-pass-1')).status,403,
   'suspended user cannot login');
 });
+
+import {refreshSourceNote} from '../src/worker.js';
+test('stale cached source notes regenerate for India and US, figures untouched',()=>{
+ const india={market:'IN',revenue:[100,120],netIncome:[10,12],
+  annualReport:null,dataQuality:{derived:[],missing:[],
+   note:'Vendor TTM cash, debt and cash-flow figures were reported in USD and converted to INR at the live USDINR rate. Old promise: annual report is loading and will replace these figures next load.'}};
+ refreshSourceNote(india,{symbol:'SUZLON.NS'});
+ assert.match(india.dataQuality.note,/^Vendor TTM cash, debt and cash-flow figures were reported in USD/);
+ assert.match(india.dataQuality.note,/vendor annual summary in INR crore, not exchange XBRL/);
+ assert.doesNotMatch(india.dataQuality.note,/Old promise/);
+ assert.deepEqual(india.revenue,[100,120]);
+ const indiaAnnual={market:'IN',revenue:[100],
+  annualReport:{basis:'consolidated',note:'stale annual wording'},
+  dataQuality:{derived:[],missing:['capex'],note:'stale annual wording'}};
+ refreshSourceNote(indiaAnnual,{symbol:'RELIANCE.NS'});
+ assert.match(indiaAnnual.dataQuality.note,/company published annual report filed on BSE \(consolidated statements/);
+ assert.match(indiaAnnual.dataQuality.note,/Still not reported or calculable: capex\./);
+ assert.doesNotMatch(indiaAnnual.dataQuality.note,/stale/);
+ const us={market:'US',revenue:[100],
+  dataQuality:{derived:[{field:'ebit'}],missing:[],note:'stale US wording'}};
+ refreshSourceNote(us,{});
+ assert.match(us.dataQuality.note,/Figures marked derived are calculated/);
+ assert.equal(us.dataQuality.noteVersion,'source-note-v2');
+});

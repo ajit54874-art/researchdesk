@@ -285,3 +285,51 @@ test('vendor note: German listing does not promise ESEF replacement',()=>{
  assert.match(fin.dataQuality.note,/may remain indefinitely/);
  assert.doesNotMatch(fin.dataQuality.note,/is loading in the background/);
 });
+test('old cached SAP.DE payload: stale promise note regenerated, figures unchanged',async()=>{
+ // Live fault: D1 europe_company_cache payload written by an older
+ // build kept serving the promise wording after europe.js was fixed.
+ _resetEuropeCaches();
+ const oldNote='Vendor annual summary shown first for speed; the ESEF annual report is loading in the background and filing figures replace vendor figures on the next load once parsed and cached.';
+ const fin={currency:'EUR',market:'EU',country:'DE',
+  years:['2024','2025'],periodEnds:['2024-12-31','2025-12-31'],
+  revenue:[34000,36000],ebit:[6000,6500],netIncome:[5000,5500],
+  da:[800,850],capex:[700,750],cfo:[7000,7600],grossProfit:[24000,25500],
+  eps:[6.25,6.875],shares:800,cash:9000,debt:4000,netDebt:-5000,
+  equity:30000,minorities:null,derived:{},sources:{},
+  dataQuality:{derived:[],missing:[],note:oldNote}};
+ const payload={name:'SAP SE',fin,priceSnapshot:191.64,
+  vendorAt:Date.now(),esefCheckedAt:Date.now()};
+ const rows=new Map([['SAP.DE',JSON.stringify(payload)]]);
+ const DB={prepare(sql){const exec=async(args=[])=>{
+   if(sql.includes('FROM europe_company_cache')){
+    const r=rows.get(args[0]);return r?{payload_json:r}:null;}
+   if(sql.startsWith('CREATE')||sql.startsWith('INSERT'))
+    return{meta:{changes:1}};
+   throw new Error('unhandled '+sql);};
+  return{run:()=>exec(),first:()=>exec(),
+   bind:(...a)=>({run:()=>exec(a),first:()=>exec(a)})};}};
+ const origFetch=globalThis.fetch;
+ globalThis.fetch=async(url)=>{
+  const u=String(url);
+  if(u.includes('/v8/finance/chart/'))
+   return Response.json({chart:{result:[{meta:{regularMarketPrice:191.64,
+    currency:'EUR',longName:'SAP SE'}}]}});
+  throw new Error('unexpected fetch '+u);};
+ try{
+  const c=await europeCompany('SAP.DE',{DB},{waitUntil(){}});
+  assert.equal(c.vendorCached,true);
+  assert.match(c.dataQuality.note,/discovery is attempted in the background/);
+  assert.match(c.dataQuality.note,/if a parseable filing is found and cached/);
+  assert.match(c.dataQuality.note,/German issuers are largely absent/);
+  assert.match(c.dataQuality.note,/may remain indefinitely/);
+  assert.doesNotMatch(c.dataQuality.note,/is loading in the background/);
+  assert.doesNotMatch(c.dataQuality.note,
+   /replace vendor figures on the next load once parsed/);
+  assert.equal(c.dataQuality.noteVersion,'source-note-v2');
+  // Figures exactly as cached, only wording regenerated.
+  assert.deepEqual(c.revenue,[34000,36000]);
+  assert.deepEqual(c.ebit,[6000,6500]);
+  assert.deepEqual(c.netIncome,[5000,5500]);
+  assert.equal(c.price,191.64);
+ }finally{globalThis.fetch=origFetch;_resetEuropeCaches();}
+});
