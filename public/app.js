@@ -10,7 +10,8 @@ let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=f
 let manualAssumptions=new Set();
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d;};
-const curSym=()=>company?.currency==='INR'?'₹':'$';
+const CUR_SYM={INR:'₹',USD:'$',GBP:'£',EUR:'€',CHF:'CHF ',SEK:'kr ',DKK:'kr ',NOK:'kr ',PLN:'zł ',CZK:'Kč ',HUF:'Ft '};
+const curSym=()=>CUR_SYM[company?.currency]||((company?.currency||'USD')+' ');
 const unitLabel=()=>company?.unit==='crore'?'INR crore':(company?.currency||'USD')+' m';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function boot(){
@@ -108,21 +109,21 @@ window.goToStep=n=>{
  target.scrollIntoView({behavior:'smooth',block:'start'});
 };
 function searchCardHtml(){
- return`<div class="card hero-card" id="step-search">${progressHtml()}<p class="eyebrow">SEC EDGAR and BSE annual reports</p><h1>Search company</h1>
- <p class="small">US listed companies from SEC EDGAR filings, and Indian companies in INR crore from their published annual reports filed on BSE. One row per company, even if listed on both NSE and BSE. Search RELIANCE, TCS, HDFCBANK or MSFT.</p>
+ return`<div class="card hero-card" id="step-search">${progressHtml()}<p class="eyebrow">SEC EDGAR, BSE and ESEF annual reports</p><h1>Search company</h1>
+ <p class="small">US listed companies from SEC EDGAR filings, Indian companies in INR crore from annual reports filed on BSE, and UK and EU companies in local currency from ESEF annual reports (IFRS). One row per company across exchanges and countries. Search RELIANCE, MSFT, HSBA.L, ASML.AS or MC.PA.</p>
  <div class="actions">
   <button id="sampleBtn" onclick="loadSample()">Try Microsoft sample report</button>
   <button class="secondary" onclick="showLibrary()">My saved reports</button>
  </div>
  <p id="homeMsg" class="small">New here? The sample loads Microsoft, applies the recommended models and generates a sell-side report in one click.</p>
- <input id="q" placeholder="Type company name or ticker, for example Reliance, TCS, HDFCBANK, Microsoft or MSFT" autocomplete="off">
+ <input id="q" placeholder="Type company name or ticker, for example Reliance, Microsoft, HSBC, ASML or LVMH" autocomplete="off">
  <div id="results" class="dropdown"></div><div id="work"></div></div>`;
 }
 function bindSearch(){
  const qEl=el('q'),resultsEl=el('results');if(!qEl||!resultsEl)return;
  qEl.oninput=async()=>{if(qEl.value.length<1){resultsEl.innerHTML='';return;}
   const d=await api('/api/search?q='+encodeURIComponent(qEl.value));
-  resultsEl.innerHTML=d.map(x=>`<div class="result-row" onclick="pick(${x.cik||'null'},'${x.ticker}','${esc(x.name).replaceAll("'","")}','${x.market||'US'}')"><b>${x.ticker.replace(/\.(NS|BO)$/,'')}</b> ${esc(x.name)} <span class="small">${esc(x.exchange||'')}</span></div>`).join('');};
+  resultsEl.innerHTML=d.map(x=>`<div class="result-row" onclick="pick(${x.cik||'null'},'${x.ticker}','${esc(x.name).replaceAll("'","")}','${x.market||'US'}')"><b>${x.ticker.replace(/\.(NS|BO|L|DE|F|PA|AS|BR|MC|MI|LS|VI|IR|HE|CO|ST|OL|WA|PR|BD|AT|SW)$/,'')}</b> ${esc(x.name)} <span class="small">${esc(x.exchange||'')}</span></div>`).join('');};
 }
 function ensureWorkShell(){
  if(el('work'))return;
@@ -251,7 +252,7 @@ window.pick=async(cik,ticker,name,market='US')=>{
  const qEl=el('q'),resultsEl=el('results'),workEl=el('work');
  if(qEl)qEl.value=name;
  if(resultsEl)resultsEl.innerHTML='';
- if(workEl)workEl.innerHTML=market==='IN'?'<p class="loading">Loading Indian annual financials in INR crore...</p>':'<p class="loading">Loading SEC EDGAR filings...</p>';
+ if(workEl)workEl.innerHTML=market==='IN'?'<p class="loading">Loading Indian annual financials in INR crore...</p>':market==='EU'?'<p class="loading">Loading UK/EU annual financials in local currency...</p>':'<p class="loading">Loading SEC EDGAR filings...</p>';
  company=await api(`/api/company?cik=${cik||''}&ticker=${encodeURIComponent(ticker)}&market=${market}`);
  assump=deriveAssumptions(company,horizon);manualAssumptions=new Set();
  for(const k in assump)assump[k].autoValue=assump[k].value;

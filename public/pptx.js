@@ -168,7 +168,7 @@ function ratioRows(d){
 }
 function buildSlides(d){
  _theme=d.audience==='buy'?THEMES.buy:THEMES.sell;
- _sym=d.company.currency==='INR'?'₹':'$';
+ _sym=({INR:'₹',USD:'$',GBP:'£',EUR:'€',CHF:'CHF ',SEK:'kr ',DKK:'kr ',NOK:'kr ',PLN:'zł ',CZK:'Kč ',HUF:'Ft '})[d.company.currency]||((d.company.currency||'USD')+' ');
  const c=d.company,v=d.valuation,bear=d.bear,bull=d.bull,vals=d.vals,h=d.horizon,buy=d.audience==='buy';
  const date=d.date||new Date().toLocaleDateString('en-GB');
  const latestYear=c.years?.at(-1)||'latest year';const stance=buySideStance(v,bear,c.price);const dec=d.decision||buyDecision({valuation:v,bear,bull,price:c.price,horizon:h,sellRating:d.rating});const sc=dec.scenarios;const downside=(isFinite(bear.pv)?bear.pv:bear.target)/c.price-1,upside=bull.target/c.price-1;
@@ -188,7 +188,7 @@ function buildSlides(d){
     textBox(x+0.2,4.22,2.45,0.32,[para(buy?k[0].toUpperCase():k[0],{size:10.5,bold:true,color:_theme.sub,spaceAfter:0})])+
     textBox(x+0.2,4.56,2.45,0.62,[para(k[1],{size:k[1].length>18?15:20,bold:true,color:WHITE,spaceAfter:0})]);
   }),
-  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?(c.annualReport?'INR crore, company annual report (BSE filing)':'INR crore, vendor annual summary'):'SEC EDGAR XBRL (10-K)'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:_theme.sub,spaceAfter:2}),
+  textBox(0.7,6.25,11.9,0.75,[para(`DRAFT until analyst sign-off | ${date} | Financials: ${c.market==='IN'?(c.annualReport?'INR crore, company annual report (BSE filing)':'INR crore, vendor annual summary'):c.market==='EU'?(c.annualReport?(c.currency||'EUR')+' m, ESEF annual report (IFRS)':(c.currency||'EUR')+' m, vendor summary, ESEF loading'):'SEC EDGAR XBRL (10-K)'} | Price: ${c.priceSource||'n/a'}`,{size:11,color:_theme.sub,spaceAfter:2}),
    para('Automatically generated draft. Not personal investment advice. Forecasts are model estimates, not company guidance or consensus.',{size:10,color:_theme.sub,spaceAfter:0})])].join(''));
  // 2 Key points
  const keyPoints=[
@@ -269,7 +269,7 @@ function buildSlides(d){
  slides.push([...headerFooter(buy?'Internal estimates':'Forecasts',6,c,d.audience),
   textBox(0.65,1.22,12,0.4,[para('Forecast, model estimates from the assumptions on slide 9', {size:14,bold:true,spaceAfter:0})]),
   table(0.65,1.68,12.05,forecastRows,[3.1,1.8,1.8,1.8,1.8,1.8],{fontSize:12.5,rowH:0.42}),
-  textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?(c.annualReport?'INR crore, annual report':'INR crore vendor summary'):'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
+  textBox(0.65,4.85,12,0.4,[para('Historical financials, '+(c.market==='IN'?(c.annualReport?'INR crore, annual report':'INR crore vendor summary'):c.market==='EU'?(c.annualReport?(c.currency||'EUR')+' m, ESEF annual report':(c.currency||'EUR')+' m vendor summary'):'SEC EDGAR XBRL'),{size:14,bold:true,spaceAfter:0})]),
   table(0.65,5.3,12.05,histRows,[3.1,...(c.years||[]).map(()=>1.8)],{fontSize:11.5,rowH:0.36})].join(''));
  // 7 Ratios
  slides.push([...headerFooter(buy?'Drivers and ratios':'Ratios',7,c,d.audience),
@@ -312,7 +312,7 @@ function buildSlides(d){
  slides.push([...headerFooter(buy?'Appendix: internal sources and controls':'Appendix: sources and disclosures',10,c,d.audience),
   textBox(0.65,1.4,7.6,5.3,[
    para('Sources and method',{size:16,bold:true,spaceAfter:10}),
-   ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
+   ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):c.market==='EU'?(c.annualReport?'Financials from the company ESEF annual report (IFRS Inline XBRL) at filings.xbrl.org. Vendor summary fills only untagged fields; price and shares are vendor-labelled.':'Financials from vendor annual summary; ESEF annual-report figures replace them once parsed and cached. Verify against the ESEF filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
     `Price source: ${c.priceSource||'n/a'}.`,
     'Arithmetic is deterministic code. AI does not calculate figures.',
     'Consensus: Not available. No licensed consensus feed is connected, so no consensus gap is shown.',
@@ -407,7 +407,7 @@ export function buildReportPptx(data){
   ...slides.flatMap((s,i)=>[
    {name:`ppt/slides/slide${i+1}.xml`,data:slideXml(s,i===0?(data.audience==='buy'?CHARCOAL:NAVY):(data.audience==='buy'?PAPER:WHITE))},
    {name:`ppt/slides/_rels/slide${i+1}.xml.rels`,data:relsXml([{type:REL.slideLayout,target:'../slideLayouts/slideLayout1.xml'}])}])];
- const safe=String(data.company.ticker||'company').replace(/[^A-Za-z0-9_-]/g,'');
+ const safe=String(data.company.ticker||'company').replace(/\./g,'-').replace(/[^A-Za-z0-9_-]/g,'');
  return{bytes:zipStore(files),filename:`ResearchDesk-${safe}-${data.audience==='buy'?'buy-side':'sell-side'}-${data.horizon}year.pptx`,
   slideCount:n,titles:PPTX_SLIDE_TITLES[data.audience==='buy'?'buy':'sell']};
 }
