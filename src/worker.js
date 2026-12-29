@@ -1,6 +1,11 @@
 // ResearchDesk Worker API. Pages serves public/, this handles /api/*
 // D1 binding: DB. Without DB, auth is unavailable (fail closed), EDGAR search still works.
 import {INDIA_STATIC,INDIA_STATIC_GENERATED_AT} from './india-static.js';
+import {EUROPE_STATIC,EUROPE_STATIC_GENERATED_AT} from './europe-static.js';
+import {euMetaForSymbol,isEuSymbol,EU_HOME_TICKERS,EU_HOME_COMPANIES,parseEsefFacts,
+ buildEuropeVendorFinancials,mergeEsefFinancials} from './europe.js';
+export {parseEsefFacts,buildEuropeVendorFinancials,mergeEsefFinancials,
+ euMetaForSymbol,isEuSymbol};
 const UA='ResearchDesk researchdesk@example.com';
 const json=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'content-type':'application/json'}});
 // Annual-report PDFs are an enhancement, never a blocker. Non-embedded
@@ -730,9 +735,10 @@ async function company(cik,ticker){
 // cross-country rows merge only on an exact normalised legal name
 // (Infosys NSE vs Infosys ADR), preferring the home listing.
 const normName=n=>String(n||'').toLowerCase().replace(/&/g,' and ')
- .replace(/\b(limited|ltd|inc|incorporated|corp|corporation|company|co|plc|llc|lp|sa|nv|ag|holdings?|group|the)\b/g,' ')
+ .replace(/\b(limited|ltd|inc|incorporated|corp|corporation|company|co|plc|llc|lp|sa|nv|n|v|se|asa|oyj|ab|bv|ag|telefonaktiebolaget|telephone|lm|publ|holdings?|group|the)\b/g,' ')
  .replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
-const baseTicker=t=>String(t||'').toUpperCase().replace(/\.(NS|BO)$/,'');
+const baseTicker=t=>String(t||'').toUpperCase()
+ .replace(/\.(NS|BO|L|DE|F|PA|AS|BR|MC|MI|LS|VI|IR|HE|CO|ST|OL|WA|PR|BD|AT|SW)$/,'');
 function namesCompatible(a,b){
  const na=normName(a),nb=normName(b);
  if(!na||!nb)return true;
@@ -745,13 +751,19 @@ export function dedupeSearch(results,q=''){
  const query=String(q||'').trim().toLowerCase();
  const exact=x=>x.ticker.toLowerCase()===query||baseTicker(x.ticker).toLowerCase()===query?0:1;
  const pref=x=>{
-  if(x.market==='IN')return /\.NS$/i.test(x.ticker)?0:/\.BO$/i.test(x.ticker)?2:1;
-  return /-/.test(x.ticker)?2:1; // home India listing, then plain US ticker, then share-class suffix
+  if(x.market==='IN')return /\.NS$/i.test(x.ticker)?0:/\.BO$/i.test(x.ticker)?3:1;
+  // Home listing beats a US ADR/OTC line for UK/EU majors (static
+  // ESEF list proves home), while a secondary European listing of a
+  // US company (Microsoft on XETRA) must not beat the US home row.
+  if(x.market==='EU')return EUROPE_STATIC[x.ticker]||EU_HOME_TICKERS.has(x.ticker)?0:2;
+  if(x.exchange==='OTC Markets'||x.exchange==='PNK')return 4;
+  return /-/.test(x.ticker)?2:1;
  };
- const sorted=[...results].sort((a,b)=>exact(a)-exact(b)||pref(a)-pref(b));
+ const sorted=[...results].sort((a,b)=>pref(a)-pref(b)||exact(a)-exact(b));
  const kept=[];
  for(const x of sorted){
   const dup=kept.some(k=>{
+   if(k.ticker===x.ticker)return true;
    if(k.market==='IN'&&x.market==='IN')
     return baseTicker(k.ticker)===baseTicker(x.ticker)&&namesCompatible(k.name,x.name);
    if(k.market!=='IN'&&x.market!=='IN'&&k.cik&&x.cik)return Number(k.cik)===Number(x.cik);
@@ -763,7 +775,8 @@ export function dedupeSearch(results,q=''){
  // Home listing first when an India row and a foreign ADR both survived
  // exact-ticker preference in different groups is impossible after the
  // name merge above; keep exact matches first, then India, then US.
- return kept.sort((a,b)=>exact(a)-exact(b)||((a.market==='IN'?0:1)-(b.market==='IN'?0:1)));
+ const marketRank=x=>x.market==='IN'?0:x.market==='EU'?1:2;
+ return kept.sort((a,b)=>exact(a)-exact(b)||marketRank(a)-marketRank(b));
 }
 
 // ---- Annual report PDF text extraction (company published reports) ----
@@ -2075,7 +2088,7 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
   price=null,priceSource='Yahoo Finance delayed quote',usedCache=false;
  const chartPromise=fetchJsonWithTimeout(
   `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
-  {headers:{'user-agent':YAHOO_UA}},Math.min(800,Math.max(150,deadline-Date.now()))).catch(()=>null);
+  {headers:{'user-agent':YAHOO_UA}},2500).catch(()=>null);
  const cached=await readIndiaCache(env?.DB||null,sym);
  const cacheFresh=cached&&Date.now()-(cached.vendorAt||0)<INDIA_CACHE_FRESH_MS;
  if(cacheFresh){
@@ -2113,7 +2126,7 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
  }
  if(!fin?.revenue?.length)
   throw new Error('No annual financials found for '+sym+'. Check the NSE symbol, for example RELIANCE, TCS, HDFCBANK.');
- const chart=await withDeadline(chartPromise,Math.max(50,deadline-Date.now()),null);
+ const chart=await withDeadline(chartPromise,Math.max(400,deadline-Date.now()),null);
  const meta=chart?.chart?.result?.[0]?.meta||{};
  if(meta.longName||meta.shortName)name=meta.longName||meta.shortName;
  if(meta.fullExchangeName)exchange=meta.fullExchangeName;
@@ -2159,6 +2172,311 @@ async function indiaCompanyInner(symbol,env={},ctx=null,opts={}){
  return{name,ticker:sym,cik:null,sic:'',exchange,...fin,price,priceSource,
   filings,...(usedCache?{vendorCached:true}:{})};
 }
+// ---- UK + EU (ESEF annual reports, vendor-first load) ----
+// Same contract as India: hard response deadline, labelled vendor
+// summary first for non-majors, official filing parsed in background
+// and cached in D1, filing figures win on the next load. Majors are
+// pre-parsed in src/europe-static.js so they are instant and
+// filing-first. ESEF discovery is slow, so it never blocks a load.
+export const EUROPE_VENDOR_RESPONSE_BUDGET_MS=1900;
+const europeCache=new Map();
+const europeInFlight=new Map();
+const europeCheckedAt=new Map();
+let europeCacheTableReady=false,europeCacheTablePromise=null;
+export function _resetEuropeCaches(){europeCache.clear();europeInFlight.clear();
+ europeCheckedAt.clear();europeCacheTableReady=false;europeCacheTablePromise=null;}
+async function ensureEuropeCacheTable(db){
+ if(!db||europeCacheTableReady)return;
+ if(!europeCacheTablePromise)europeCacheTablePromise=(async()=>{
+  await db.prepare(`CREATE TABLE IF NOT EXISTS europe_company_cache(
+   symbol TEXT PRIMARY KEY,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+  europeCacheTableReady=true;
+ })().catch(e=>{europeCacheTablePromise=null;throw e;});
+ await withDeadline(europeCacheTablePromise,1500,null);
+}
+async function readEuropeCache(db,sym){
+ const mem=europeCache.get(sym);if(mem)return mem;
+ if(!db)return null;
+ try{
+  const row=await withDeadline(db.prepare(
+   `SELECT payload_json FROM europe_company_cache WHERE symbol=?`)
+   .bind(sym).first(),300,null);
+  if(!row?.payload_json)return null;
+  const payload=JSON.parse(row.payload_json);
+  if(payload?.fin?.revenue?.length||payload?.esefFin?.revenue?.length){
+   europeCache.set(sym,payload);return payload;}
+ }catch(e){/* cache is best effort */}
+ return null;
+}
+async function writeEuropeCache(db,sym,payload){
+ europeCache.set(sym,payload);
+ if(!db)return;
+ try{
+  const json=JSON.stringify(payload);
+  if(json.length>524288)return;
+  await ensureEuropeCacheTable(db);
+  await withDeadline(db.prepare(`INSERT INTO europe_company_cache(symbol,payload_json,updated_at)
+   VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET
+   payload_json=excluded.payload_json,updated_at=excluded.updated_at`)
+   .bind(sym,json,Date.now()).run(),1500,null);
+ }catch(e){/* cache is best effort */}
+}
+const ESEF_UA={'User-Agent':'ResearchDesk researchdesk@example.com',
+ Accept:'application/vnd.api+json'};
+async function esefJson(url,timeoutMs){
+ const r=await fetchWithTimeout(url,{headers:ESEF_UA},timeoutMs);
+ if(!r.ok)throw new Error('ESEF HTTP '+r.status);
+ return withDeadline(r.json(),timeoutMs);
+}
+// Background ESEF discovery: entity by name, latest filing, xBRL-JSON
+// parse, D1 cache. Bounded, throttled to one attempt a day per symbol,
+// never throws. The next load merges filing figures over vendor.
+export async function refreshEuropeCompany(symbol,name,env={},opts={}){
+ const sym=symbol.toUpperCase();const meta=euMetaForSymbol(sym);
+ if(!meta)return null;
+ const budget=opts.workBudgetMs||180000;const deadline=Date.now()+budget;
+ const left=()=>deadline-Date.now();
+ try{
+  let lei=opts.lei||EUROPE_STATIC[sym]?.lei||null,entityName=name;
+  if(!lei){
+   const first=String(name||sym).trim()||sym;
+   const filter=encodeURIComponent(JSON.stringify(
+    [{name:'name',op:'ilike',val:'%'+first+'%'}]));
+   const d=await esefJson(
+    `https://filings.xbrl.org/api/entities?filter=${filter}&page[size]=25`,
+    Math.min(90000,left()));
+   const rows=(d?.data||[]).map(x=>({lei:x.attributes.identifier,name:x.attributes.name}));
+   const target=normName(name);
+   const hit=rows.find(r=>normName(r.name)===target)
+    ||rows.find(r=>namesCompatible(r.name,name))
+    ||null;
+   if(!hit)throw new Error('no ESEF entity for '+name);
+   lei=hit.lei;entityName=hit.name;
+  }
+  const fd=await esefJson(
+   `https://filings.xbrl.org/api/entities/${lei}/filings?page[size]=50`,
+   Math.min(120000,left()));
+  const filings=(fd?.data||[]).map(x=>x.attributes)
+   .filter(a=>a.json_url&&a.period_end)
+   .sort((a,b)=>a.period_end<b.period_end?-1:1);
+  const filing=filings.at(-1);
+  if(!filing)throw new Error('no ESEF filing for '+entityName);
+  const doc=await esefJson('https://filings.xbrl.org'+filing.json_url,
+   Math.min(120000,left()));
+  const esefFin=parseEsefFacts(doc,{country:filing.country||meta.country,lei,
+   fxoId:filing.fxo_id,periodEnd:filing.period_end,dateAdded:filing.date_added,
+   reportUrl:'https://filings.xbrl.org'+filing.report_url,
+   jsonUrl:'https://filings.xbrl.org'+filing.json_url});
+  if(!esefFin?.revenue?.length)throw new Error('ESEF parse empty for '+entityName);
+  const cached=await readEuropeCache(env?.DB||null,sym).catch(()=>null);
+  const payload={...(cached||{}),name:entityName,lei,esefFin,
+   filing:{periodEnd:filing.period_end,dateAdded:filing.date_added,
+    reportUrl:'https://filings.xbrl.org'+filing.report_url},
+   esefCheckedAt:Date.now()};
+  await writeEuropeCache(env?.DB||null,sym,payload);
+  europeCheckedAt.set(sym,Date.now());
+  return{symbol:sym,lei,latestYear:Math.max(...esefFin.years.map(Number))};
+ }catch(e){
+  europeCheckedAt.set(sym,Date.now());
+  return{symbol:sym,error:String(e.message||e)};
+ }
+}
+export function scheduleEuropeRefresh(symbol,name,env={},ctx=null,opts={}){
+ const sym=symbol.toUpperCase();const now=opts.now||Date.now();
+ if(europeInFlight.has(sym))return europeInFlight.get(sym);
+ const last=Math.max(europeCheckedAt.get(sym)||0,opts.lastCheckedAt||0);
+ if(!opts.force&&now-last<24*3600e3)return null;
+ europeCheckedAt.set(sym,now);
+ const promise=(async()=>{
+  await new Promise(r=>setTimeout(r,25));
+  return refreshEuropeCompany(sym,name,env,opts);
+ })().catch(()=>null).finally(()=>europeInFlight.delete(sym));
+ europeInFlight.set(sym,promise);
+ try{ctx?.waitUntil?.(promise);}catch(e){}
+ return promise;
+}
+// Optional UK Companies House link when a free key is configured in
+// the Worker environment. No key, no call, no chat request for one.
+export async function companiesHouseSearch(name,env={},timeoutMs=3000){
+ const key=env?.COMPANIES_HOUSE_API_KEY;
+ if(!key||!name)return null;
+ try{
+  const r=await fetchWithTimeout(
+   'https://api.company-information.service.gov.uk/search/companies?q='+
+   encodeURIComponent(name)+'&items_per_page=5',
+   {headers:{Authorization:'Basic '+btoa(key+':')}},timeoutMs);
+  if(!r.ok)return null;
+  const d=await withDeadline(r.json(),timeoutMs,null);
+  const item=(d?.items||[])[0];
+  return item?{companyNumber:item.company_number,title:item.title,
+   url:'https://find-and-update.company-information.service.gov.uk/company/'+item.company_number}:null;
+ }catch(e){return null;}
+}
+function europePrice(meta,chartMeta,qsPrice){
+ let price=chartMeta?.regularMarketPrice||qsPrice||null;
+ let note='';
+ const cur=chartMeta?.currency||'';
+ if(price&&cur==='GBp'){price=price/100;note=' London quote converted from pence to pounds.';}
+ return{price,note};
+}
+export async function europeCompany(symbol,env={},ctx=null,opts={}){
+ const budgetMs=opts.responseBudgetMs||EUROPE_VENDOR_RESPONSE_BUDGET_MS;
+ const out=await withDeadline(europeCompanyInner(symbol,env,ctx,opts),budgetMs+1800);
+ if(out!==TIMEOUT)return out;
+ const sym=symbol.toUpperCase();const cached=europeCache.get(sym);
+ if(cached?.fin?.revenue?.length){
+  const fin=structuredClone(cached.fin);
+  if(cached.esefFin)mergeEsefFinancials(fin,structuredClone(cached.esefFin));
+  deriveFinancials(fin);
+  return{name:cached.name||sym,ticker:sym,cik:null,sic:'',
+   exchange:euMetaForSymbol(sym)?.exchange||'Europe',...fin,
+   price:cached.priceSnapshot||null,
+   priceSource:'Cached price (live load timed out)',filings:[],vendorCached:true};
+ }
+ throw new Error('Company data is taking too long to load. Please retry in a few seconds.');
+}
+async function europeCompanyInner(symbol,env={},ctx=null,opts={}){
+ const sym=symbol.toUpperCase();const meta=euMetaForSymbol(sym);
+ if(!meta)throw new Error('Unsupported European symbol '+sym);
+ const started=Date.now();const budgetMs=opts.responseBudgetMs||EUROPE_VENDOR_RESPONSE_BUDGET_MS;
+ const deadline=started+budgetMs;
+ const chartPromise=fetchJsonWithTimeout(
+  `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+  {headers:{'user-agent':YAHOO_UA}},2500).catch(()=>null);
+ const cached=await readEuropeCache(env?.DB||null,sym);
+ const staticEntry=EUROPE_STATIC[sym]||null;
+ let fin=null,name=staticEntry?.name||cached?.name||sym,usedCache=false;
+ const cacheFresh=cached?.fin?.revenue?.length&&
+  Date.now()-(cached.vendorAt||0)<24*3600e3;
+ if(cacheFresh){
+  fin=structuredClone(cached.fin);usedCache=true;
+ }else{
+  let qs=await fetchIndiaQuoteSummary(sym,deadline-100).catch(()=>null);
+  let built=qs?buildEuropeVendorFinancials(qs,sym,meta):null;
+  if(!built?.revenue?.length&&!cached?.fin?.revenue?.length&&!staticEntry){
+   // Cold crumb handshake can eat the first budget (JD.L measured);
+   // one bounded retry beats an error page.
+   qs=await fetchIndiaQuoteSummary(sym,Date.now()+1400).catch(()=>null);
+   built=qs?buildEuropeVendorFinancials(qs,sym,meta):null;
+  }
+  if(built?.revenue?.length){
+   fin=built;
+   const q=qs.quoteSummary.result[0];
+   name=q.price?.longName||q.price?.shortName||name;
+   const payload={...(cached||{}),name,fin:structuredClone(fin),
+    priceSnapshot:null,vendorAt:Date.now(),
+    esefCheckedAt:cached?.esefCheckedAt||0};
+   europeCache.set(sym,payload);
+   try{ctx?.waitUntil?.((async()=>{await new Promise(r=>setTimeout(r,25));
+    await writeEuropeCache(env?.DB||null,sym,payload);})());}catch(e){}
+  }else if(cached?.fin?.revenue?.length){
+   fin=structuredClone(cached.fin);usedCache=true;
+  }else if(staticEntry?.fin?.revenue?.length){
+   // Filing-only fallback: vendor slow, static ESEF figures serve.
+   fin={...structuredClone(staticEntry.fin),
+    riskFreeRate:meta.riskFreeRate,equityRiskPremium:meta.equityRiskPremium,
+    taxRate:meta.taxRate,sector:'',beta:null};
+  }
+ }
+ if(!fin?.revenue?.length)
+  throw new Error('No annual financials found for '+sym+'. Check the ticker, for example HSBA.L, ASML.AS or MC.PA.');
+ fin.market='EU';fin.country=meta.country;
+ fin.riskFreeRate=meta.riskFreeRate;fin.equityRiskPremium=meta.equityRiskPremium;
+ fin.taxRate=meta.taxRate;
+ // Filing figures win: cached ESEF first, then pre-parsed static.
+ const filings=[];
+ const esefFin=cached?.esefFin||staticEntry?.fin||null;
+ if(esefFin){
+  mergeEsefFinancials(fin,structuredClone(esefFin));
+  const f=cached?.filing||staticEntry?.filing;
+  if(f)filings.push({form:`ESEF annual report (${meta.country})`,
+   filed:(f.dateAdded||'').slice(0,10),accession:esefFin.esef?.fxoId||'',
+   url:f.reportUrl});
+ }
+ const chart=await withDeadline(chartPromise,Math.max(400,deadline-Date.now()),null);
+ const chartMeta=chart?.chart?.result?.[0]?.meta||{};
+ if(chartMeta.longName||chartMeta.shortName)name=chartMeta.longName||chartMeta.shortName;
+ const{price,note:priceNote}=europePrice(meta,chartMeta,null);
+ let priceSource='Yahoo Finance delayed quote (vendor, personal-use terms)'+priceNote;
+ let finalPrice=price;
+ if(!finalPrice&&cached?.priceSnapshot){finalPrice=cached.priceSnapshot;
+  priceSource='Cached price (live quote timed out)';}
+ // Filing currency can differ from listing currency (HSBC, Shell,
+ // AstraZeneca report USD, list in GBP). Convert the price into the
+ // reporting currency at the live vendor FX rate, labelled, so price,
+ // EPS and valuation never mix currencies silently.
+ if(finalPrice&&fin.currency&&fin.currency!==meta.currency){
+  const pair=`${meta.currency}${fin.currency}=X`;
+  const fx=await fetchJsonWithTimeout(
+   `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair)}?range=1d&interval=1d`,
+   {headers:{'user-agent':YAHOO_UA}},700).catch(()=>null);
+  const rate=fx?.chart?.result?.[0]?.meta?.regularMarketPrice;
+  if(rate>0){
+   finalPrice=finalPrice*rate;
+   priceSource+=` Price converted from ${meta.currency} to reporting currency ${fin.currency} at ${pair} ${rate}.`;
+  }else if(fin.dataQuality){
+   fin.dataQuality.note=(fin.dataQuality.note||'')+
+    ` Warning: listing currency ${meta.currency} differs from reporting currency ${fin.currency} and the FX rate could not be loaded, so price and valuation currencies may not match. Retry before sign-off.`;
+  }
+ }
+ // Background ESEF discovery when no filing is merged yet, or the
+ // merged filing is over 18 months old. Never blocks this response.
+ const latestEnd=fin.periodEnds?.at(-1);
+ const filingStale=!esefFin||(latestEnd&&
+  Date.now()-Date.parse(latestEnd)>550*864e5);
+ if(filingStale){
+  const queued=scheduleEuropeRefresh(sym,name,env,ctx,
+   {lastCheckedAt:cached?.esefCheckedAt||0,lei:staticEntry?.lei||cached?.lei});
+  if(queued||europeInFlight.has(sym)){
+   fin.annualReportPending=true;
+   if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
+    ' ESEF annual-report discovery is running in the background; filing figures will replace vendor figures on the next load once parsed and cached.';
+  }
+ }
+ if(meta.country==='GB'&&env?.COMPANIES_HOUSE_API_KEY){
+  const ch=await companiesHouseSearch(name,env,
+   Math.min(600,Math.max(100,deadline-Date.now()))).catch(()=>null);
+  if(ch)filings.push({form:'Companies House record',filed:'',
+   accession:ch.companyNumber,url:ch.url});
+ }
+ attachFreshness(fin,{market:'EU',
+  sourceCheckedAt:cached?.esefCheckedAt
+   ?new Date(cached.esefCheckedAt).toISOString()
+   :(staticEntry?EUROPE_STATIC_GENERATED_AT:null)});
+ deriveFinancials(fin);
+ return{name,ticker:sym,cik:null,sic:'',exchange:meta.exchange,...fin,
+  price:finalPrice,priceSource,filings,
+  ...(staticEntry&&esefFin?{staticData:true}:{}),
+  ...(usedCache?{vendorCached:true}:{})};
+}
+export function europeStaticSearch(q){
+ const query=String(q||'').toLowerCase();if(!query)return[];
+ const home=Object.entries(EU_HOME_COMPANIES)
+  .filter(([t,n])=>t.toLowerCase().includes(query)||n.toLowerCase().includes(query))
+  .map(([ticker,name])=>({ticker,name,cik:null,market:'EU',
+   exchange:euMetaForSymbol(ticker)?.exchange||'Europe',
+   country:euMetaForSymbol(ticker)?.country}));
+ return[...home,...Object.values(EUROPE_STATIC)
+  .filter(x=>x.ticker.toLowerCase().includes(query)||
+   x.name.toLowerCase().includes(query))
+  .map(x=>({ticker:x.ticker,name:x.name,cik:null,market:'EU',
+   exchange:x.exchange||euMetaForSymbol(x.ticker)?.exchange||'Europe',
+   country:x.country}))];
+}
+async function europeSearch(q){
+ yahooCrumb(false,Date.now()+1200).catch(()=>{}); // warm crumb while user picks
+ try{
+  const d=await fetchJsonWithTimeout(
+   'https://query1.finance.yahoo.com/v1/finance/search?q='+
+   encodeURIComponent(q)+'&quotesCount=20&newsCount=0',
+   {headers:{'user-agent':YAHOO_UA}},2000);
+  const rows=(d?.quotes||[]).filter(x=>x.quoteType==='EQUITY'&&isEuSymbol(x.symbol))
+   .map(x=>{const meta=euMetaForSymbol(x.symbol);
+    return{ticker:x.symbol,name:x.longname||x.shortname,cik:null,market:'EU',
+     exchange:x.exchDisp||meta.exchange,country:meta.country};});
+  return[...europeStaticSearch(q),...rows];
+ }catch(e){return europeStaticSearch(q);}
+}
 async function indiaSearch(q){
  yahooCrumb(false,Date.now()+1200).catch(()=>{}); // warm crumb cache while the user picks a result
  try{
@@ -2185,10 +2503,10 @@ export default{
   if(p==='/api/search'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const q=(url.searchParams.get('q')||'').toLowerCase();if(q.length<1)return json([]);
-   const [all,india]=await Promise.all([tickers(),indiaSearch(q)]);
+   const [all,india,europe]=await Promise.all([tickers(),indiaSearch(q),europeSearch(q)]);
    const us=all.filter(x=>x.ticker.toLowerCase().includes(q)||x.title.toLowerCase().includes(q)).slice(0,25)
     .map(x=>({ticker:x.ticker,name:x.title,cik:x.cik_str,market:'US',exchange:'US'}));
-   return json(dedupeSearch([...india,...us],q).slice(0,14));}
+   return json(dedupeSearch([...india,...europe,...us],q).slice(0,14));}
   if(p==='/api/company'){
    const u=env.DB?await withDeadline(user(req,env),1200):null;
    if(u===TIMEOUT)return json({error:'Sign-in check timed out. Please retry.'},503);
@@ -2196,6 +2514,8 @@ export default{
    const ticker=url.searchParams.get('ticker')||'';
    if(url.searchParams.get('market')==='IN'||/\.(NS|BO)$/i.test(ticker))
     return json(await indiaCompany(ticker,env,ctx));
+   if(url.searchParams.get('market')==='EU'||isEuSymbol(ticker))
+    return json(await europeCompany(ticker,env,ctx));
    return json(await company(url.searchParams.get('cik'),ticker));}
   if(p==='/api/reports'||p.startsWith('/api/reports/')){
    if(!env.DB)return json({error:'Database not configured. Create D1 and bind DB, see README.'},503);
