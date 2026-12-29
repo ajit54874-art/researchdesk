@@ -9,27 +9,36 @@ let token=localStorage.getItem('rd_token'),me=null,company=null,assump=null,sele
 let currentSavedId=null,generatedSnapshot=null,lastReportHtml='',sampleLoading=false,currentStep=1;
 let manualAssumptions=new Set();
 const api=async(p,o={})=>{const r=await fetch(p,{...o,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})}});
- const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d;};
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok){const e=new Error(d.error||r.status);e.code=d.code;e.status=r.status;
+  // Single active login per account: a newer login on another device
+  // signs this device out immediately with a clear message.
+  if(d.code==='signed_in_elsewhere'){token=null;me=null;localStorage.removeItem('rd_token');
+   userbar.innerHTML='';loginView(d.error);}
+  throw e;}
+ return d;};
 const CUR_SYM={INR:'₹',USD:'$',GBP:'£',EUR:'€',CHF:'CHF ',SEK:'kr ',DKK:'kr ',NOK:'kr ',PLN:'zł ',CZK:'Kč ',HUF:'Ft '};
 const curSym=()=>CUR_SYM[company?.currency]||((company?.currency||'USD')+' ');
 const unitLabel=()=>company?.unit==='crore'?'INR crore':(company?.currency||'USD')+' m';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function boot(){
- if(token){try{me=await api('/api/auth/me');}catch(e){token=null;localStorage.removeItem('rd_token');}}
+ let bootMessage='';
+ if(token){try{me=await api('/api/auth/me');}catch(e){token=null;localStorage.removeItem('rd_token');
+  if(e.code==='signed_in_elsewhere')bootMessage=e.message;}}
  userbar.innerHTML=me?`<span style="display:inline-block;line-height:1.1">${esc(me.name)}${me.role==='admin'?'<br><span class="small">Owner</span>':''}</span> <button class="secondary" onclick="showLibrary()">Saved reports</button> ${me.role==='admin'&&me.pending?`<button class="secondary" onclick="showUsers()">Users (${me.pending} pending)</button>`:me.role==='admin'?'<button class="secondary" onclick="showUsers()">Users</button>':''} <button class="secondary" onclick="logout()">Sign out</button>`:'';
- if(!me)return loginView();
+ if(!me)return loginView(bootMessage);
  homeView();
 }
 window.logout=async()=>{await api('/api/auth/logout',{method:'POST'}).catch(()=>{});localStorage.removeItem('rd_token');location.reload();};
-function loginView(){
- app.innerHTML=`<div class="auth-grid"><div class="card auth-card"><p class="eyebrow">Institutional workspace</p><h1>Sign in</h1><p class="small">No entry without a valid user id and password. New accounts need admin approval.</p>
+function loginView(message=''){
+ app.innerHTML=`<div class="auth-grid"><div class="card auth-card"><p class="eyebrow">Institutional workspace</p><h1>Sign in</h1><p class="small">No entry without a valid user id and password. New accounts need admin approval. Only one active login per account: signing in here signs out any other device.</p>
  <input id="email" placeholder="Email (user id)"><input id="pw" type="password" placeholder="Password">
- <button onclick="login()">Sign in</button><p id="msg" class="small"></p></div>
+ <button onclick="login()">Sign in</button><p id="msg" class="small">${esc(message)}</p></div>
  <div class="card auth-card"><p class="eyebrow">New analyst</p><h2>Create account</h2><input id="name" placeholder="Full name"><input id="email2" placeholder="Email">
  <input id="pw2" type="password" placeholder="Password, 8+ characters"><input id="owner" placeholder="Owner setup code, first account only">
  <button onclick="signup()">Create account</button></div></div>`;
 }
-window.login=async()=>{try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('pw').value})});
+window.login=async()=>{token=null;try{const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('pw').value})});
  token=d.token;localStorage.setItem('rd_token',token);boot();}catch(e){document.getElementById('msg').textContent=e.message;}};
 window.signup=async()=>{try{const d=await api('/api/auth/signup',{method:'POST',body:JSON.stringify({name:document.getElementById('name').value,email:document.getElementById('email2').value,password:document.getElementById('pw2').value,ownerCode:document.getElementById('owner').value})});
  alert(d.message);}catch(e){alert(e.message);}};

@@ -796,6 +796,33 @@ export function reconcileAssumptions({company,assumptions,values,selected,horizo
    :'Agent-selected assumptions passed the sanity check without adjustment.'};
 }
 
+// Scenario / sensitivity values for a growth and margin shift.
+// Trailing multiples (EV/EBITDA, P/E, EV/Sales, P/B) are applied to
+// latest actuals in valueCompany, so shifting growth and margin alone
+// left a multiples-only valuation completely flat: identical bear,
+// base and bull and a sensitivity table of one repeated number. That
+// is false precision. A bear growth/margin path means lower forecast
+// EBITDA, EPS and sales at the horizon, so each multiple is scaled by
+// the forecast-driver ratio that path implies over the horizon. The
+// DCF models already move with growth and margin directly; each model
+// now reflects the scenario on its own basis, with no double count
+// inside any single model. Base values (zero shift) are unchanged.
+export function scenarioValues(values,growthDelta=0,marginDelta=0,horizon=1){
+ const h=clamp(Math.round(+horizon)||1,1,10);
+ const g=values.growth,m=values.ebitMargin,da=values.daPct||0;
+ const revFactor=Math.pow((1+g+growthDelta)/Math.max(0.5,1+g),h);
+ const ebitdaMargin=m+da;
+ const ebitdaRatio=ebitdaMargin>0.01
+  ?Math.max(0.05,(ebitdaMargin+marginDelta)/ebitdaMargin):1;
+ const epsRatio=m>0.01?Math.max(0.05,(m+marginDelta)/m):ebitdaRatio;
+ const scale=(v,f)=>typeof v==='number'&&isFinite(v)?+(v*clamp(f,0.4,2.5)).toFixed(4):v;
+ return{...values,growth:g+growthDelta,ebitMargin:m+marginDelta,
+  exitMultiple:scale(values.exitMultiple,revFactor*ebitdaRatio),
+  peMultiple:scale(values.peMultiple,revFactor*epsRatio),
+  evSalesMultiple:scale(values.evSalesMultiple,revFactor),
+  pbMultiple:scale(values.pbMultiple,Math.sqrt(Math.max(0.05,revFactor)))};
+}
+
 // One preparation path for every report. Auto assumptions are reconciled
 // first. Manual assumptions are checked exactly as entered and can block.
 export function prepareReport({company,assumptions,values,selected,horizon=1,audience='sell',manualKeys=[],scenarioProbabilities,decisionConfig}){
@@ -804,8 +831,8 @@ export function prepareReport({company,assumptions,values,selected,horizon=1,aud
  const sel=(selected||[]).filter(s=>s.on!==false);
  const valuation=reconciliation.valuation||valueCompany(company,finalValues,sel.filter(s=>s.id!=='reverse'),horizon);
  const deltas=scenarioDeltas(horizon);
- const bear=valueCompany(company,{...finalValues,growth:finalValues.growth-deltas.growthDelta,ebitMargin:finalValues.ebitMargin-deltas.marginDelta},sel,horizon);
- const bull=valueCompany(company,{...finalValues,growth:finalValues.growth+deltas.growthDelta,ebitMargin:finalValues.ebitMargin+deltas.marginDelta},sel,horizon);
+ const bear=valueCompany(company,scenarioValues(finalValues,-deltas.growthDelta,-deltas.marginDelta,horizon),sel,horizon);
+ const bull=valueCompany(company,scenarioValues(finalValues,deltas.growthDelta,deltas.marginDelta,horizon),sel,horizon);
  const rating=audience==='buy'?'No published rating':(valuation.sanity?'Rating withheld, sanity check':(valuation.rating||'Rating unavailable, price missing')+(valuation.rating?' (model implied)':''));
  const cover={rating,price:fmt(company?.price),target:fmt(valuation.target),totalReturn:pct(valuation.totalReturn),annualised:pct(valuation.annualised)};
  const sections=audience==='sell'?['key estimates','thesis','company overview','industry','financial analysis','forecasts','valuation','risks','esg','appendix','disclosures']:['decision','thesis','variant perception','market-implied expectations','business in brief','key drivers','scenarios','catalysts','pre-mortem','position','kill criteria'];

@@ -4,7 +4,7 @@
 // serif display headings, rounded rating cards. Buy-side: blunt internal
 // decision memo deck, charcoal/amber on warm paper, sharp blocks, uppercase
 // headings, INTERNAL stamp. Structure, titles and visual language differ.
-import{valueCompany,fmt,pct,formatAssumption,buySideStance,buyDecision,MODELS,ASSUMPTION_SLIDERS}from'./model.js';
+import{valueCompany,scenarioValues,fmt,pct,formatAssumption,buySideStance,buyDecision,MODELS,ASSUMPTION_SLIDERS}from'./model.js';
 
 export const PPTX_SLIDE_TITLES={
  sell:['Cover','Rating, target and key estimates','Investment thesis','Valuation and target price','Sensitivity','Forecasts','Ratios','Catalysts, risks and rating review','Assumptions and company factors','Appendix: sources and disclosures'],
@@ -145,7 +145,7 @@ function sensitivityRows(d){
  const rows=[['EBIT margin \\ Growth',...growthSteps.map(g=>pct(vals.growth+g))]];
  for(const dm of marginSteps){
   rows.push([pct(vals.ebitMargin+dm),...growthSteps.map(dg=>{
-   try{return money(valueCompany(company,{...vals,ebitMargin:vals.ebitMargin+dm,growth:vals.growth+dg},selected,horizon).target);}
+   try{return money(valueCompany(company,scenarioValues(vals,dg,dm,horizon),selected,horizon).target);}
    catch(e){return'n/a';}
   })]);
  }
@@ -312,7 +312,7 @@ function buildSlides(d){
  slides.push([...headerFooter(buy?'Appendix: internal sources and controls':'Appendix: sources and disclosures',10,c,d.audience),
   textBox(0.65,1.4,7.6,5.3,[
    para('Sources and method',{size:16,bold:true,spaceAfter:10}),
-   ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):c.market==='EU'?(c.annualReport?'Financials from the company ESEF annual report (IFRS Inline XBRL) at filings.xbrl.org. Vendor summary fills only untagged fields; price and shares are vendor-labelled.':'Financials from vendor annual summary; ESEF annual-report figures replace them once parsed and cached. Verify against the ESEF filing before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
+   ...bullets([c.market==='IN'?(c.annualReport?'Financials in INR crore from the company published annual report filed on BSE ('+c.annualReport.basis+' statements). Vendor summary is only the fallback for fields the annual report parse could not read.':'Financials in INR crore from vendor annual summary for the NSE/BSE listing, not exchange XBRL. Verify standalone or consolidated basis against the BSE/NSE results filing before sign-off.'):c.market==='EU'?(c.annualReport?'Financials from the company ESEF annual report (IFRS Inline XBRL) at filings.xbrl.org. Vendor summary fills only untagged fields; price and shares are vendor-labelled.':'Financials from vendor annual summary. ESEF discovery is attempted in the background, but some issuers, notably many German listings, are absent from the filings.xbrl.org index or do not parse, so vendor figures may remain. Verify against the company annual report before sign-off.'):'Financials from SEC EDGAR XBRL filings, the US annual report (10-K) in machine-readable form. Tap any figure in ResearchDesk for its XBRL tag, form, filed date, accession and filing link.',
     `Price source: ${c.priceSource||'n/a'}.`,
     'Arithmetic is deterministic code. AI does not calculate figures.',
     'Consensus: Not available. No licensed consensus feed is connected, so no consensus gap is shown.',
