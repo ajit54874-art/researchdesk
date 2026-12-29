@@ -123,7 +123,41 @@ async function sha(s){const b=await crypto.subtle.digest('SHA-256',enc.encode(s)
 async function user(req,env){
  if(!env.DB)return null;const t=(req.headers.get('authorization')||'').replace('Bearer ','');if(!t)return null;
  const th=await sha(t);
- return env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`).bind(th,Date.now()).first();
+ await ensureSessionSchema(env);
+ return env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND s.revoked_reason IS NULL`).bind(th,Date.now()).first()
+  .catch(()=>env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`).bind(th,Date.now()).first());
+}
+// Single active session per approved account, owner included: a new
+// login revokes every previous session for that user immediately.
+// Revoked rows are kept as tombstones until expiry so the old device
+// gets a clear signed-in-elsewhere message on its next API call
+// instead of a generic failure. A partial unique index makes two
+// active sessions for one user impossible even under racing logins.
+let sessionsSchemaReady=false;
+async function ensureSessionSchema(env){
+ if(sessionsSchemaReady||!env.DB)return;
+ sessionsSchemaReady=true;
+ const run=async sql=>{try{await env.DB.prepare(sql).run();}catch(e){}};
+ await run('ALTER TABLE sessions ADD COLUMN revoked_reason TEXT');
+ await run('ALTER TABLE sessions ADD COLUMN created_at INTEGER');
+ // Collapse any pre-existing duplicate active sessions, newest wins.
+ await run(`UPDATE sessions SET revoked_reason='signed_in_elsewhere'
+  WHERE revoked_reason IS NULL AND rowid NOT IN
+  (SELECT MAX(rowid) FROM sessions WHERE revoked_reason IS NULL GROUP BY user_id)`);
+ await run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_one_active
+  ON sessions(user_id) WHERE revoked_reason IS NULL`);
+}
+async function revokedSessionReason(req,env){
+ if(!env.DB)return null;
+ const t=(req.headers.get('authorization')||'').replace('Bearer ','');
+ if(!t)return null;
+ await ensureSessionSchema(env);
+ try{
+  const row=await env.DB.prepare(
+   'SELECT revoked_reason FROM sessions WHERE token_hash=? AND expires_at>?')
+   .bind(await sha(t),Date.now()).first();
+  return row?.revoked_reason||null;
+ }catch(e){return null;}
 }
 let savedReportsTableReady=false;
 async function ensureSavedReportsTable(env){
@@ -734,9 +768,32 @@ async function company(cik,ticker){
 // merge only when base symbol matches AND names are compatible, and
 // cross-country rows merge only on an exact normalised legal name
 // (Infosys NSE vs Infosys ADR), preferring the home listing.
-const normName=n=>String(n||'').toLowerCase().replace(/&/g,' and ')
- .replace(/\b(limited|ltd|inc|incorporated|corp|corporation|company|co|plc|llc|lp|sa|nv|n|v|se|asa|oyj|ab|bv|ag|telefonaktiebolaget|telephone|lm|publ|holdings?|group|the)\b/g,' ')
- .replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+// Accents and legal-form spelling differ by listing venue for the same
+// issuer (Paris "LVMH MOET HENNESSY LOUIS VUITTON" vs Frankfurt
+// "LVMH Moët Hennessy Louis Vuitton SE"), so normalisation strips
+// diacritics, apostrophes and legal suffixes before comparing. It must
+// not strip distinguishing words: Reliance Industries vs Reliance Power
+// and Volkswagen vs Volkswagen Financial Services stay different.
+const normName=n=>{
+ const cleaned=String(n||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+  .toLowerCase().replace(/&/g,' and ').replace(/['’`]/g,'')
+  .replace(/\b(public limited company|societe anonyme|societe europeenne|naamloze vennootschap|aktiengesellschaft|telefonaktiebolaget)\b/g,' ')
+  .replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+ const legal=new Set(['limited','ltd','inc','incorporated','corp','corporation',
+  'company','co','plc','llc','lp','sa','nv','se','asa','oyj','ab','bv','ag',
+  'spa','srl','oy','as','kk','gk','pte','sdn','bhd','telefonaktiebolaget',
+  'telephone','lm','publ','holding','holdings','group','groep','the']);
+ const toks=cleaned.split(' ').filter(Boolean);
+ // Legal/generic words are noise wherever the venue puts them ("HSBC
+ // Holdings plc", "ASML Holding N.V.", "ING Groep N.V."). Distinguishing
+ // words (Financial, Power, Industries) are not in the legal set and
+ // are never removed.
+ let kept=toks.filter(t=>!legal.has(t));
+ if(!kept.length)kept=toks;
+ // Trailing single-letter fragments of dotted legal forms (S.A., N.V.).
+ while(kept.length>1&&kept.at(-1).length===1)kept.pop();
+ return kept.join(' ');
+};
 const baseTicker=t=>String(t||'').toUpperCase()
  .replace(/\.(NS|BO|L|DE|F|PA|AS|BR|MC|MI|LS|VI|IR|HE|CO|ST|OL|WA|PR|BD|AT|SW)$/,'');
 function namesCompatible(a,b){
@@ -747,9 +804,39 @@ function namesCompatible(a,b){
  const shared=[...ta].filter(x=>tb.has(x)).length;
  return shared>=Math.min(ta.size,tb.size)*0.6;
 }
+// Same issuer under venue-specific name spellings. Exact normalised
+// name, same token set in any order, an acronym short name against a
+// known home listing (Frankfurt "LVMH" vs Paris full legal name), or
+// names differing only by a listing-place word. A shared first word is
+// never enough on its own, so group companies stay separate.
+function sameCompanyName(a,b){
+ const na=normName(a.name),nb=normName(b.name);
+ if(!na||!nb)return false;
+ if(na===nb)return true;
+ const ta=na.split(' '),tb=nb.split(' ');
+ const sa=new Set(ta),sb=new Set(tb);
+ if(sa.size===sb.size&&[...sa].every(t=>sb.has(t)))return true;
+ const home=x=>x.market==='EU'&&(EUROPE_STATIC[x.ticker]||EU_HOME_TICKERS.has(x.ticker));
+ const acronym=(short,long,shortRow,longRow)=>
+  short.length===1&&short[0].length>=3&&long.length>1&&long[0]===short[0]&&
+  (home(longRow)||/^[A-Z0-9&.-]+$/.test(String(shortRow.name||'').trim()));
+ if(acronym(ta,tb,a,b)||acronym(tb,ta,b,a))return true;
+ const geo=new Set(['paris','france','frankfurt','germany','london','uk',
+  'amsterdam','netherlands','madrid','spain','milan','italy','zurich',
+  'switzerland','stockholm','sweden','copenhagen','denmark','helsinki',
+  'finland','oslo','norway','brussels','belgium','vienna','austria',
+  'dublin','ireland','lisbon','portugal','warsaw','poland','prague',
+  'athens','greece']);
+ const diff=[...sa].filter(t=>!sb.has(t)).concat([...sb].filter(t=>!sa.has(t)));
+ return ta[0]===tb[0]&&diff.length>0&&diff.every(t=>geo.has(t));
+}
 export function dedupeSearch(results,q=''){
  const query=String(q||'').trim().toLowerCase();
- const exact=x=>x.ticker.toLowerCase()===query||baseTicker(x.ticker).toLowerCase()===query?0:1;
+ // A suffixed ticker typed in full (MOH.F, SAP.DE) is an explicit
+ // venue choice and wins its group. A bare ticker that is also the
+ // base of the home listing (ASML vs ASML.AS) does not: home wins.
+ const exactFull=x=>query.includes('.')&&x.ticker.toLowerCase()===query?0:1;
+ const exact=x=>exactFull(x)===0||baseTicker(x.ticker).toLowerCase()===query?0:1;
  const pref=x=>{
   if(x.market==='IN')return /\.NS$/i.test(x.ticker)?0:/\.BO$/i.test(x.ticker)?3:1;
   // Home listing beats a US ADR/OTC line for UK/EU majors (static
@@ -759,7 +846,12 @@ export function dedupeSearch(results,q=''){
   if(x.exchange==='OTC Markets'||x.exchange==='PNK')return 4;
   return /-/.test(x.ticker)?2:1;
  };
- const sorted=[...results].sort((a,b)=>pref(a)-pref(b)||exact(a)-exact(b));
+ // Frankfurt floor (.F) is a secondary venue for most issuers; the
+ // home exchange suffix wins an EU-versus-EU tie.
+ const euVenue=x=>{if(x.market!=='EU')return 0;
+  if(/\.F$/i.test(x.ticker))return 2;
+  return /\.(L|DE|PA|AS|MC|MI|SW|ST|CO|HE|OL|BR|VI|IR|LS|WA|PR|BD|AT)$/i.test(x.ticker)?0:1;};
+ const sorted=[...results].sort((a,b)=>exactFull(a)-exactFull(b)||pref(a)-pref(b)||euVenue(a)-euVenue(b)||exact(a)-exact(b));
  const kept=[];
  for(const x of sorted){
   const dup=kept.some(k=>{
@@ -767,8 +859,9 @@ export function dedupeSearch(results,q=''){
    if(k.market==='IN'&&x.market==='IN')
     return baseTicker(k.ticker)===baseTicker(x.ticker)&&namesCompatible(k.name,x.name);
    if(k.market!=='IN'&&x.market!=='IN'&&k.cik&&x.cik)return Number(k.cik)===Number(x.cik);
-   // Cross-country: same legal company, home listing already kept or not.
-   return normName(k.name)&&normName(k.name)===normName(x.name);
+   // Cross-country / cross-exchange: same legal company under a
+   // venue-specific spelling, home listing kept first by pref above.
+   return sameCompanyName(k,x);
   });
   if(!dup)kept.push(x);
  }
@@ -2230,7 +2323,9 @@ async function esefJson(url,timeoutMs){
 }
 // Background ESEF discovery: entity by name, latest filing, xBRL-JSON
 // parse, D1 cache. Bounded, throttled to one attempt a day per symbol,
-// never throws. The next load merges filing figures over vendor.
+// never throws. A later load merges filing figures over vendor only
+// when a parseable filing was actually found; many German issuers are
+// absent from the index, so vendor figures may remain for them.
 export async function refreshEuropeCompany(symbol,name,env={},opts={}){
  const sym=symbol.toUpperCase();const meta=euMetaForSymbol(sym);
  if(!meta)return null;
@@ -2430,7 +2525,7 @@ async function europeCompanyInner(symbol,env={},ctx=null,opts={}){
   if(queued||europeInFlight.has(sym)){
    fin.annualReportPending=true;
    if(fin.dataQuality)fin.dataQuality.note=(fin.dataQuality.note||'')+
-    ' ESEF annual-report discovery is running in the background; filing figures will replace vendor figures on the next load once parsed and cached.';
+    ' ESEF annual-report discovery is running in the background. If a parseable filing is found and cached, filing figures will replace vendor figures on a later load; if this issuer is absent from the filings.xbrl.org index (common for German listings) or its filing does not parse, vendor figures will remain and must be verified against the company annual report before sign-off.';
   }
  }
  if(meta.country==='GB'&&env?.COMPANIES_HOUSE_API_KEY){
@@ -2500,6 +2595,16 @@ export default{
  async fetch(req,env,ctx=null){
  const url=new URL(req.url);const p=url.pathname;
  try{
+  // Old device after a newer login elsewhere: clear logout message on
+  // the next API call, whatever endpoint it hits. Login, signup and
+  // logout stay reachable so the user can sign in again here.
+  if(env.DB&&req.headers.get('authorization')&&
+     !['/api/auth/login','/api/auth/signup','/api/auth/logout'].includes(p)){
+   const reason=await revokedSessionReason(req,env);
+   if(reason==='signed_in_elsewhere')
+    return json({error:'You were signed out because this account was signed in on another device. Only one active login is allowed per account.',
+     code:'signed_in_elsewhere'},401);
+  }
   if(p==='/api/search'){
    const u=await user(req,env);if(env.DB&&(!u||u.status!=='approved'))return json({error:'approval required'},403);
    const q=(url.searchParams.get('q')||'').toLowerCase();if(q.length<1)return json([]);
@@ -2581,7 +2686,20 @@ export default{
    const u=await env.DB.prepare('SELECT * FROM users WHERE email=?').bind((email||'').toLowerCase()).first();
    if(!u||await hashPw(password||'',u.salt)!==u.pw_hash)return json({error:'Invalid user id or password'},401);
    if(u.status!=='approved')return json({error:'Waiting for admin approval',status:u.status},403);
-   const t=token();await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha(t),u.id,Date.now()+30*864e5).run();
+   // One active login per account: revoke all previous sessions for
+   // this user (owner/admin included) before issuing the new one.
+   // Failed or unapproved logins above never reach here, so they do
+   // not disturb the existing session.
+   await ensureSessionSchema(env);
+   const t=token();
+   const issue=async()=>{
+    await env.DB.prepare(`UPDATE sessions SET revoked_reason='signed_in_elsewhere'
+     WHERE user_id=? AND revoked_reason IS NULL`).bind(u.id).run();
+    await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)')
+     .bind(await sha(t),u.id,Date.now()+30*864e5,Date.now()).run();
+   };
+   try{await issue();}
+   catch(e){await issue();} // racing login won the unique index; revoke it and retry once
    return json({token:t,user:{name:u.name,email:u.email,role:u.role}});}
   if(p==='/api/auth/me'){const u=await user(req,env);if(!u)return json({error:'not signed in'},401);
    let pending=0;if(u.role==='admin'){const r=await env.DB.prepare("SELECT COUNT(*) c FROM users WHERE status='pending'").first();pending=r.c;}

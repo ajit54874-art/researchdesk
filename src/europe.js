@@ -329,7 +329,10 @@ export function buildEuropeVendorFinancials(qs,symbol,meta){
   equityRiskPremium:meta.equityRiskPremium,taxRate:meta.taxRate,
   sector:profile.industry||profile.sector||'',industry:profile.industry||'',
   dataQuality:{latestPeriodEnd:periodEnds[last]||null,missing:[],derived:derivedNotes,
-   note:'Vendor annual summary shown first for speed; the ESEF annual report is loading in the background and filing figures replace vendor figures on the next load once parsed and cached. Vendor data is personal-use terms; a commercial licence is needed before charging.'},
+   note:'Vendor annual summary shown first for speed. ESEF annual-report discovery is attempted in the background; if a parseable filing is found and cached, filing figures replace vendor figures on a later load. '+(meta.country==='DE'
+    ?'German issuers are largely absent from the filings.xbrl.org ESEF index, so for this listing vendor figures may remain indefinitely. '
+    :'Some issuers are absent from the filings.xbrl.org ESEF index or their filings do not parse, so vendor figures may remain. ')
+    +'Verify against the company annual report before sign-off. Vendor data is personal-use terms; a commercial licence is needed before charging.'},
   sources,ebitda:ebitdaHist,fcf:years.map((_,i)=>i===last?fcfTtm:null),
   costOfRevenue:col(['costOfRevenue']),operatingExpenses:col(['totalOperatingExpenses']),
   sga:col(['sellingGeneralAdministrative']),
