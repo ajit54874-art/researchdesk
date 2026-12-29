@@ -9,7 +9,10 @@ quote source.
 ## What it does
 - Login, first account is admin with owner setup code, later sign-ups are
   Pending until admin approves. Admin header badge shows pending count,
-  Users panel approves, suspends, rejects, removes.
+  Users panel approves, suspends, rejects, removes. Only one active login
+  per approved account, owner included: signing in on a new device revokes
+  every previous session immediately, and the old device is signed out
+  with a signed-in-on-another-device message on its next API call.
 - Fresh landing, ResearchDesk header, search any US company, exact name in
   the box and dropdown closes on select.
 - Backend sourced financials, tap a number for source popup with link that
