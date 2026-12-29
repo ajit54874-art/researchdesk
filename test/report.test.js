@@ -111,3 +111,52 @@ test('every report table is wrapped and classified so none overflow',()=>{
  assert.ok(sell.includes('<th>Argument</th><th>Claim</th><th>Evidence in fact pack</th><th>Financial impact</th>'));
  assert.match(sell,/text-table"><colgroup><col style="width:16%"><col style="width:30%"><col style="width:30%"><col style="width:24%">/);
 });
+
+test('multiples-only ASML: sensitivity and scenarios are not flat',()=>{
+ // Live fault 29 Dec 2026: ASML.AS with only EV/EBITDA + P/E applied
+ // gave a sensitivity table of one repeated value and identical
+ // bear/base/bull, because trailing multiples ignored growth/margin.
+ const asml={...base,name:'ASML Holding N.V.',ticker:'ASML.AS',market:'EU',
+  country:'NL',exchange:'Amsterdam',currency:'EUR',sector:'Semiconductor Equipment',
+  revenue:[18611,21173,27559,28263,32700],ebit:[7044,7321,9512,9700,11500],
+  netIncome:[6135,6396,8115,7600,9600],da:[863,876,1048,1100,1200],
+  capex:[901,1282,2156,1800,2000],cfo:[11593,9435,6536,11000,13000],
+  shares:394,price:1298,netDebt:-2000,debt:4600,cash:6600,equity:20000,
+  eps:[14.95,16.07,20.59,19.30,24.40],roe:.48,riskFreeRate:.028,
+  equityRiskPremium:.055,taxRate:.258,
+  annualReport:{basis:'consolidated ESEF',url:'https://filings.xbrl.org/x'}};
+ const sel=[{id:'ev-ebitda',on:true,weight:50},{id:'pe',on:true,weight:50}];
+ for(const horizon of[1,5,10])for(const audience of['sell','buy']){
+  const assump=deriveAssumptions(asml,horizon),vals={};
+  for(const k in assump)vals[k]=assump[k].value;
+  const prepared=prepareReport({company:asml,assumptions:assump,values:vals,
+   selected:sel,horizon,audience,manualKeys:[]});
+  assert.ok(prepared.bear.target<prepared.valuation.target,
+   `h${horizon} ${audience} bear ${prepared.bear.target} < base ${prepared.valuation.target}`);
+  assert.ok(prepared.valuation.target<prepared.bull.target,
+   `h${horizon} ${audience} base < bull ${prepared.bull.target}`);
+  const html=buildReportHtml({company:asml,prepared,selected:sel,horizon,
+   audience,date:'29/12/2026'});
+  if(audience==='sell'){
+   const sens=html.split('<h3>Sensitivity</h3>')[1].split('</table>')[0];
+   const cells=[...sens.matchAll(/<td>€([\d,]+\.\d\d)<\/td>/g)].map(m=>m[1]);
+   assert.equal(cells.length,25,'5x5 sensitivity cells');
+   assert.ok(new Set(cells).size>=20,
+    `h${horizon} sensitivity not flat, unique cells ${new Set(cells).size}: ${cells.join(' ')}`);
+   assert.match(html,/multiples are scaled for the forecast/i);
+  }else{
+   assert.match(html,/multiples scaled for forecast earnings/i);
+  }
+  // PPT sensitivity slide uses the same scaled values, not flat.
+  const ppt=buildReportPptx({company:asml,audience,horizon,
+   rating:prepared.rating,selected:sel,vals:prepared.values,
+   assumptions:prepared.assumptions,valuation:prepared.valuation,
+   bear:prepared.bear,bull:prepared.bull,decision:prepared.decision,
+   scenarios:prepared.scenarios,horizonProfile:prepared.horizonProfile,
+   reconciliation:prepared.reconciliation});
+  const pptText=Buffer.from(ppt.bytes).toString('utf8');
+  const moneyCells=[...pptText.matchAll(/€([\d,]+\.\d\d)/g)].map(m=>m[1]);
+  assert.ok(new Set(moneyCells).size>=10,
+   `h${horizon} ${audience} ppt values vary, unique ${new Set(moneyCells).size}`);
+ }
+});

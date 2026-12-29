@@ -88,7 +88,8 @@ test('Europe vendor builder: millions, shares, country inputs labelled',()=>{
  assert.deepEqual(fin.revenue,[60000,65000]);
  assert.equal(fin.shares,17000);
  assert.equal(fin.riskFreeRate,0.045);
- assert.match(fin.dataQuality.note,/ESEF annual report is loading/);
+ assert.match(fin.dataQuality.note,/discovery is attempted/);
+ assert.match(fin.dataQuality.note,/vendor figures may remain/);
  assert.match(fin.sources.revenue[0].namespace,/Yahoo/);
 });
 test('ESEF merge: filing wins, year axis extends, unit errors rejected',()=>{
@@ -224,4 +225,63 @@ test('auth: pending fresh user cannot search or load Europe companies',async()=>
  const anon=await worker.fetch(new Request(
   'https://x.example/api/company?ticker=HSBA.L&market=EU'),{DB});
  assert.equal(anon.status,403);
+});
+
+test('dedupe: LVMH Paris home beats Frankfurt secondary, one row',()=>{
+ // Live fault 29 Dec 2026: search LVMH returned Paris and Frankfurt
+ // rows for the same issuer, differing only by accent and legal form.
+ const rows=[
+  {ticker:'MOH.F',name:'LVMH Mo\u00ebt Hennessy Louis Vuitton SE',cik:null,market:'EU',exchange:'Frankfurt',country:'DE'},
+  {ticker:'MC.PA',name:'LVMH MOET HENNESSY LOUIS VUITTON',cik:null,market:'EU',exchange:'Paris',country:'FR'},
+  {ticker:'LVMUY',name:'LVMH Moet Hennessy Louis Vuitton SE',cik:1048477,market:'US',exchange:'OTC Markets'},
+ ];
+ const out=dedupeSearch(rows,'lvmh');
+ assert.equal(out.filter(x=>/LVMH/i.test(x.name)).length,1);
+ assert.equal(out[0].ticker,'MC.PA','home Paris listing kept');
+ // Acronym short name from a secondary venue also merges to home.
+ const short=dedupeSearch([
+  {ticker:'MOH.F',name:'LVMH',cik:null,market:'EU',exchange:'Frankfurt',country:'DE'},
+  {ticker:'MC.PA',name:'LVMH MOET HENNESSY LOUIS VUITTON',cik:null,market:'EU',exchange:'Paris',country:'FR'}],'lvmh');
+ assert.equal(short.length,1);assert.equal(short[0].ticker,'MC.PA');
+ // Exact full ticker typed wins its group.
+ const exact=dedupeSearch(rows,'MOH.F');
+ assert.equal(exact.filter(x=>/LVMH/i.test(x.name))[0].ticker,'MOH.F');
+});
+test('dedupe: distinct group companies are not merged',()=>{
+ const rows=[
+  {ticker:'RELIANCE.NS',name:'Reliance Industries Limited',cik:null,market:'IN',exchange:'NSE'},
+  {ticker:'RPOWER.NS',name:'Reliance Power Limited',cik:null,market:'IN',exchange:'NSE'},
+  {ticker:'VOW3.DE',name:'Volkswagen AG',cik:null,market:'EU',exchange:'XETRA',country:'DE'},
+  {ticker:'VOW.DE',name:'Volkswagen Financial Services AG',cik:null,market:'EU',exchange:'XETRA',country:'DE'},
+  {ticker:'MSFT',name:'MICROSOFT CORP',cik:789019,market:'US',exchange:'US'},
+  {ticker:'MSF.DE',name:'Microsoft Corporation',cik:null,market:'EU',exchange:'XETRA',country:'DE'},
+  {ticker:'HSBA.L',name:'HSBC HOLDINGS PLC',cik:null,market:'EU',exchange:'London',country:'GB'},
+  {ticker:'HSBC',name:'HSBC Holdings plc',cik:83246,market:'US',exchange:'US'},
+ ];
+ const out=dedupeSearch(rows,'');
+ const tickers=out.map(x=>x.ticker);
+ assert.ok(tickers.includes('RELIANCE.NS')&&tickers.includes('RPOWER.NS'),
+  'Reliance group companies both kept');
+ assert.ok(tickers.includes('VOW3.DE')&&tickers.includes('VOW.DE'),
+  'Volkswagen and its financial-services arm both kept');
+ assert.equal(out.filter(x=>/microsoft/i.test(x.name)).length,1);
+ assert.equal(out.find(x=>/microsoft/i.test(x.name)).ticker,'MSFT',
+  'US home beats XETRA secondary');
+ assert.equal(out.filter(x=>/HSBC/i.test(x.name)).length,1);
+ assert.equal(out.find(x=>/HSBC/i.test(x.name)).ticker,'HSBA.L',
+  'London home beats US ADR');
+});
+test('vendor note: German listing does not promise ESEF replacement',()=>{
+ const fin=buildEuropeVendorFinancials({quoteSummary:{result:[{
+  financialData:{financialCurrency:'EUR'},
+  defaultKeyStatistics:{sharesOutstanding:{raw:800e6}},
+  assetProfile:{industry:'Software'},
+  incomeStatementHistory:{incomeStatementHistory:[
+   {endDate:{fmt:'2025-12-31'},totalRevenue:{raw:36e9},netIncome:{raw:7e9}}]},
+  balanceSheetHistory:{balanceSheetStatements:[{}]},
+  cashflowStatementHistory:{cashflowStatements:[{}]}}]}},
+  'SAP.DE',euMetaForSymbol('SAP.DE'));
+ assert.match(fin.dataQuality.note,/German issuers are largely absent/);
+ assert.match(fin.dataQuality.note,/may remain indefinitely/);
+ assert.doesNotMatch(fin.dataQuality.note,/is loading in the background/);
 });

@@ -20,10 +20,72 @@ class MockDB{
  }
  execute(sql,args,mode){
   const q=sql.replace(/\s+/g,' ');
-  if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX'))return{meta:{changes:0}};
+  if(q.startsWith('CREATE TABLE')||q.startsWith('CREATE INDEX')||
+     q.startsWith('ALTER TABLE'))return{meta:{changes:0}};
+  const sessUser=v=>typeof v==='string'?v:v?.userId;
+  const sessRevoked=v=>typeof v==='object'&&v? v.revoked_reason||null:null;
+  if(q.includes('SELECT revoked_reason FROM sessions')){
+   const v=this.sessions.get(args[0]);
+   return v?{revoked_reason:sessRevoked(v)}:null;
+  }
   if(q.includes('SELECT u.* FROM sessions')){
-   const userId=this.sessions.get(args[0]);
-   return userId?this.users.get(userId):null;
+   const v=this.sessions.get(args[0]);
+   if(!v)return null;
+   if(q.includes('revoked_reason IS NULL')&&sessRevoked(v))return null;
+   return this.users.get(sessUser(v))||null;
+  }
+  if(q.startsWith('UPDATE sessions SET revoked_reason')){
+   if(q.includes('rowid NOT IN'))return{meta:{changes:0}}; // schema dedupe
+   let changes=0;
+   for(const[k,v]of this.sessions)
+    if(sessUser(v)===args[0]&&!sessRevoked(v)){
+     this.sessions.set(k,{userId:args[0],revoked_reason:'signed_in_elsewhere'});
+     changes++;}
+   return{meta:{changes}};
+  }
+  if(q.startsWith('INSERT INTO sessions')){
+   const[token_hash,user_id]=args;
+   // Partial unique index: one active session per user.
+   for(const v of this.sessions.values())
+    if(sessUser(v)===user_id&&!sessRevoked(v))
+     throw new Error('UNIQUE constraint failed: idx_sessions_one_active');
+   this.sessions.set(token_hash,{userId:user_id,revoked_reason:null});
+   return{meta:{changes:1}};
+  }
+  if(q.startsWith('DELETE FROM sessions WHERE token_hash')){
+   return{meta:{changes:this.sessions.delete(args[0])?1:0}};
+  }
+  if(q.startsWith('DELETE FROM sessions WHERE user_id')){
+   let changes=0;
+   for(const[k,v]of[...this.sessions])
+    if(sessUser(v)===args[0]){this.sessions.delete(k);changes++;}
+   return{meta:{changes}};
+  }
+  if(q.includes('SELECT COUNT(*) c FROM users WHERE status')){
+   return{c:[...this.users.values()].filter(u=>u.status==='pending').length};
+  }
+  if(q.includes('SELECT COUNT(*) c FROM users'))return{c:this.users.size};
+  if(q.startsWith('INSERT INTO users')){
+   const[id,name,email,pw_hash,salt,role,status,created_at]=args;
+   if([...this.users.values()].some(u=>u.email===email))
+    throw new Error('UNIQUE constraint failed: users.email');
+   this.users.set(id,{id,name,email,pw_hash,salt,role,status,created_at});
+   return{meta:{changes:1}};
+  }
+  if(q.startsWith('SELECT * FROM users WHERE email')){
+   return[...this.users.values()].find(u=>u.email===args[0])||null;
+  }
+  if(q.startsWith('SELECT id,name,email,role,status,created_at FROM users')){
+   return{results:[...this.users.values()]};
+  }
+  if(q.startsWith('UPDATE users SET status')){
+   const u=this.users.get(args[1]);if(u)u.status=args[0];
+   return{meta:{changes:u?1:0}};
+  }
+  if(q.startsWith('DELETE FROM users')){
+   const u=this.users.get(args[0]);
+   if(u&&u.role==='admin')return{meta:{changes:0}};
+   return{meta:{changes:this.users.delete(args[0])?1:0}};
   }
   if(q.startsWith('INSERT INTO saved_reports')){
    const [id,user_id,title,ticker,company_name,audience,horizon,rating,price,target,report_html,state_json,created_at,updated_at]=args;
@@ -36,6 +98,12 @@ class MockDB{
    if(!row||row.user_id!==user_id)return{meta:{changes:0}};
    Object.assign(row,{title,ticker,company_name,audience,horizon,rating,price,target,report_html,state_json,updated_at});
    return{meta:{changes:1}};
+  }
+  if(q.startsWith('DELETE FROM saved_reports')&&args.length===1){
+   let changes=0;
+   for(const[k,r]of[...this.reports])
+    if(r.user_id===args[0]){this.reports.delete(k);changes++;}
+   return{meta:{changes}};
   }
   if(q.startsWith('DELETE FROM saved_reports')){
    const [id,user_id]=args;const row=this.reports.get(id);
@@ -946,4 +1014,82 @@ test('simulated new India year: stale static major auto-refreshes into D1',async
   assert.ok(out.staleMajors>=40,'all majors stale in simulated 2027');
   assert.equal(out.refreshed.length,2,'bounded rotating slice');
  }finally{globalThis.fetch=realFetch;_resetIndiaCaches();}
+});
+
+test('single active session per account, owner included',async()=>{
+ const env={DB:new MockDB(new Map(),new Map())};
+ const signup=(name,email,password)=>call(env,'/api/auth/signup',
+  {method:'POST',body:{name,email,password}});
+ const login=(email,password)=>call(env,'/api/auth/login',
+  {method:'POST',body:{email,password}});
+ // First account is owner/admin and approved.
+ assert.equal((await signup('Owner','owner@example.com','owner-pass-1')).data.status,'approved');
+ const a=await login('owner@example.com','owner-pass-1');
+ assert.equal(a.status,200);const tokenA=a.data.token;
+ assert.equal((await call(env,'/api/auth/me',{token:tokenA})).status,200,'login A works');
+ // Second login on another device revokes A immediately.
+ const b=await login('owner@example.com','owner-pass-1');
+ assert.equal(b.status,200);const tokenB=b.data.token;
+ assert.notEqual(tokenA,tokenB);
+ const oldMe=await call(env,'/api/auth/me',{token:tokenA});
+ assert.equal(oldMe.status,401,'old device token rejected');
+ assert.equal(oldMe.data.code,'signed_in_elsewhere');
+ assert.match(oldMe.data.error,/signed in on another device/);
+ assert.match(oldMe.data.error,/Only one active login/);
+ const oldSearch=await call(env,'/api/search?q=asml',{token:tokenA});
+ assert.equal(oldSearch.status,401,'old device blocked on any API call');
+ assert.equal(oldSearch.data.code,'signed_in_elsewhere');
+ assert.equal((await call(env,'/api/auth/me',{token:tokenB})).status,200,'login B still works');
+ // Wrong password neither logs in nor disturbs the active session.
+ assert.equal((await login('owner@example.com','wrong-password')).status,401);
+ assert.equal((await call(env,'/api/auth/me',{token:tokenB})).status,200,
+  'failed login does not revoke active session');
+ // Pending user cannot login.
+ await signup('Analyst','analyst@example.com','analyst-pass-1');
+ const pending=await login('analyst@example.com','analyst-pass-1');
+ assert.equal(pending.status,403,'pending user cannot login');
+ const users=(await call(env,'/api/users',{token:tokenB})).data;
+ const analyst=users.find(u=>u.email==='analyst@example.com');
+ await call(env,'/api/users/status',{method:'POST',token:tokenB,
+  body:{id:analyst.id,status:'approved'}});
+ const c=await login('analyst@example.com','analyst-pass-1');
+ assert.equal(c.status,200);const tokenC=c.data.token;
+ const d=await login('analyst@example.com','analyst-pass-1');
+ const tokenD=d.data.token;
+ assert.equal((await call(env,'/api/auth/me',{token:tokenC})).status,401,
+  'analyst old device revoked');
+ assert.equal((await call(env,'/api/auth/me',{token:tokenD})).status,200);
+ // Saved reports stay per user across the relogin.
+ const saved=await call(env,'/api/reports',{method:'POST',token:tokenD,body:payload()});
+ assert.equal(saved.status,201,JSON.stringify(saved.data));
+ assert.equal((await call(env,'/api/reports',{token:tokenD})).data.length,1);
+ assert.equal((await call(env,'/api/reports',{token:tokenB})).data.length,0,
+  'owner does not see analyst reports');
+ // Logout kills that session.
+ await call(env,'/api/auth/logout',{method:'POST',token:tokenD});
+ assert.equal((await call(env,'/api/auth/me',{token:tokenD})).status,401,'logout revokes');
+ // Removed user session is revoked and cannot login again.
+ const e=await login('analyst@example.com','analyst-pass-1');
+ const tokenE=e.data.token;
+ assert.equal((await call(env,'/api/auth/me',{token:tokenE})).status,200);
+ await call(env,'/api/users/status',{method:'POST',token:tokenB,
+  body:{id:analyst.id,status:'remove'}});
+ assert.equal((await call(env,'/api/auth/me',{token:tokenE})).status,401,
+  'removed user token revoked');
+ assert.equal((await login('analyst@example.com','analyst-pass-1')).status,401,
+  'removed user cannot login');
+ // Suspended user session is revoked too.
+ await signup('Second','second@example.com','second-pass-1');
+ const users2=(await call(env,'/api/users',{token:tokenB})).data;
+ const second=users2.find(u=>u.email==='second@example.com');
+ await call(env,'/api/users/status',{method:'POST',token:tokenB,
+  body:{id:second.id,status:'approved'}});
+ const f=await login('second@example.com','second-pass-1');
+ assert.equal((await call(env,'/api/auth/me',{token:f.data.token})).status,200);
+ await call(env,'/api/users/status',{method:'POST',token:tokenB,
+  body:{id:second.id,status:'suspended'}});
+ assert.equal((await call(env,'/api/auth/me',{token:f.data.token})).status,401,
+  'suspended user token revoked');
+ assert.equal((await login('second@example.com','second-pass-1')).status,403,
+  'suspended user cannot login');
 });
